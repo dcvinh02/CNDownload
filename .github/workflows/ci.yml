@@ -46,6 +46,9 @@ jobs:
       - name: Chạy toàn bộ test
         run: npm test
 
+      - name: Kiểm thử nghiệp vụ thực tế E2E (Tải video, chọn nguồn ngoài, OCR, dịch, lồng tiếng, phụ đề, Smart Blur, chuyển đổi)
+        run: npm run test:e2e
+
       # Đúng thao tác người dùng: nhấp đúp Start_App_Windows.bat → máy chủ chạy → giao diện + API phản hồi
       - name: Khởi động bằng Start_App_Windows.bat và kiểm tra giao diện (Windows)
         if: runner.os == 'Windows'

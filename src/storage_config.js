@@ -149,6 +149,15 @@ function getStorageOverview() {
 }
 
 /**
+ * Mã hóa script PowerShell sang UTF-16LE Base64 để truyền qua -EncodedCommand,
+ * tránh lỗi vỡ dấu tiếng Việt/Trung trên Windows và luôn xuất UTF-8.
+ */
+function encodePowerShellScript(script) {
+  const utf8Header = '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\n';
+  return Buffer.from(utf8Header + String(script || ''), 'utf16le').toString('base64');
+}
+
+/**
  * Mở hộp thoại chọn thư mục gốc của Hệ điều hành (macOS Finder & Windows Explorer)
  */
 function pickNativeFolderDialog(promptText = 'Chọn thư mục lưu video') {
@@ -167,16 +176,27 @@ function pickNativeFolderDialog(promptText = 'Chọn thư mục lưu video') {
         }
       });
     } else if (process.platform === 'win32') {
+      const safePrompt = String(promptText || 'Chọn thư mục lưu video').replace(/'/g, "''");
       const psScript = `
         Add-Type -AssemblyName System.Windows.Forms;
+        $owner = New-Object System.Windows.Forms.Form;
+        $owner.TopMost = $true;
+        $owner.ShowInTaskbar = $false;
+        $owner.WindowState = 'Minimized';
         $f = New-Object System.Windows.Forms.FolderBrowserDialog;
-        $f.Description = '${promptText.replace(/'/g, "''")}';
+        $f.Description = '${safePrompt}';
         $f.ShowNewFolderButton = $true;
-        if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }
+        try {
+          if ($f.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($f.SelectedPath) }
+        } finally {
+          $f.Dispose();
+          $owner.Dispose();
+        }
       `;
-      const proc = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript]);
+      const proc = spawn('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', encodePowerShellScript(psScript)], { windowsHide: true });
       let out = '';
-      proc.stdout.on('data', (d) => { out += d.toString(); });
+      proc.stdout.on('data', (d) => { out += d.toString('utf8'); });
+      proc.on('error', () => resolve(null));
       proc.on('close', (code) => {
         const chosen = out.trim();
         if (code === 0 && chosen) {
@@ -234,16 +254,27 @@ function pickNativeFileDialog(promptText = 'Chọn file video cần chuyển đ�
         }
       });
     } else if (process.platform === 'win32') {
+      const safePrompt = String(promptText || 'Chọn file video cần chuyển đổi định dạng').replace(/'/g, "''");
       const psScript = `
         Add-Type -AssemblyName System.Windows.Forms;
+        $owner = New-Object System.Windows.Forms.Form;
+        $owner.TopMost = $true;
+        $owner.ShowInTaskbar = $false;
+        $owner.WindowState = 'Minimized';
         $f = New-Object System.Windows.Forms.OpenFileDialog;
-        $f.Title = '${promptText.replace(/'/g, "''")}';
+        $f.Title = '${safePrompt}';
         $f.Filter = 'Video & Audio Files|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.flv;*.m4s;*.ts;*.mp3;*.wav|All Files|*.*';
-        if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }
+        try {
+          if ($f.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($f.FileName) }
+        } finally {
+          $f.Dispose();
+          $owner.Dispose();
+        }
       `;
-      const proc = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript]);
+      const proc = spawn('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', encodePowerShellScript(psScript)], { windowsHide: true });
       let out = '';
-      proc.stdout.on('data', (d) => { out += d.toString(); });
+      proc.stdout.on('data', (d) => { out += d.toString('utf8'); });
+      proc.on('error', () => resolve(null));
       proc.on('close', (code) => {
         const chosen = out.trim();
         if (code === 0 && chosen) {
@@ -267,5 +298,6 @@ module.exports = {
   getStorageOverview,
   pickNativeFolderDialog,
   pickNativeFileDialog,
+  encodePowerShellScript,
   openInSystemExplorer
 };

@@ -129,6 +129,19 @@ const {
 } = require('./subtitle_blur_engine');
 
 const editorAllowedVideos = new Set();
+function normalizeAllowedVideoKey(filePath) {
+  const real = fs.realpathSync(filePath);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+function allowExternalMediaFile(filePath) {
+  if (!filePath || typeof filePath !== 'string') return;
+  try {
+    const real = fs.realpathSync(filePath);
+    if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
+      editorAllowedVideos.add(process.platform === 'win32' ? real.toLowerCase() : real);
+    }
+  } catch (_) {}
+}
 
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -235,16 +248,17 @@ function isServableMediaPath(filePath) {
   } catch (_) {}
   roots.push(path.join(os.tmpdir(), 'cn_video_scraper_voice_previews'));
   roots.push(PREVIEW_CACHE_DIR);
-  if (editorAllowedVideos.has(real)) return true;
+  const realKey = process.platform === 'win32' ? real.toLowerCase() : real;
+  if (editorAllowedVideos.has(realKey)) return true;
   // File đầu ra do chính tác vụ lồng tiếng hoặc xuất phụ đề/blur tạo (kể cả khi người dùng chọn thư mục đầu ra bên ngoài) — khớp đúng từng file
   try {
     for (const j of getAllDubbingJobs()) {
       const out = j && j.status === 'completed' && (j.outputPath || j.outputVideoPath);
-      if (out && fs.existsSync(out) && fs.realpathSync(out) === real) return true;
+      if (out && fs.existsSync(out) && normalizeAllowedVideoKey(out) === realKey) return true;
     }
     for (const j of getAllExportVideoJobs()) {
       const out = j && j.status === 'completed' && j.outputPath;
-      if (out && fs.existsSync(out) && fs.realpathSync(out) === real) return true;
+      if (out && fs.existsSync(out) && normalizeAllowedVideoKey(out) === realKey) return true;
     }
   } catch (_) {}
   return roots.some((r) => {
@@ -426,10 +440,7 @@ function createServer() {
     const o = require('./ocr_settings');
     const eligibleVideos = getEligibleSubtitleEditorVideos();
     for (const ev of eligibleVideos) {
-      try {
-        const real = fs.realpathSync(ev.videoPath);
-        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) editorAllowedVideos.add(real);
-      } catch (_) {}
+      allowExternalMediaFile(ev.videoPath);
     }
     res.json({
       success: true,
@@ -453,12 +464,7 @@ function createServer() {
       if (!ctx.ok) {
         return res.status(400).json(ctx);
       }
-      try {
-        const real = fs.realpathSync(ctx.videoPath);
-        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
-          editorAllowedVideos.add(real);
-        }
-      } catch (_) {}
+      allowExternalMediaFile(ctx.videoPath);
       res.json({
         ...ctx,
         eligibleVideos: getEligibleSubtitleEditorVideos()
@@ -484,12 +490,7 @@ function createServer() {
       if (!entry) {
         return res.status(400).json({ success: false, error: 'Không tìm thấy file video tải lên.' });
       }
-      try {
-        const real = fs.realpathSync(entry.videoPath);
-        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
-          editorAllowedVideos.add(real);
-        }
-      } catch (_) {}
+      allowExternalMediaFile(entry.videoPath);
       res.json({
         success: true,
         entry,
@@ -507,12 +508,7 @@ function createServer() {
       if (!info.ok) {
         return res.status(400).json({ success: false, error: info.error || 'Không đọc được thông tin video.' });
       }
-      try {
-        const real = fs.realpathSync(videoPath);
-        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
-          editorAllowedVideos.add(real);
-        }
-      } catch (_) {}
+      allowExternalMediaFile(videoPath);
       res.json({ success: true, video: info });
     } catch (err) {
       res.status(400).json({ success: false, error: err.message });
@@ -650,6 +646,7 @@ function createServer() {
     try {
       const { promptText } = req.body || {};
       const chosen = await pickNativeFileDialog(promptText || 'Chọn file video cần xử lý');
+      if (chosen) allowExternalMediaFile(chosen);
       res.json({ success: true, path: chosen });
     } catch (err) {
       res.status(400).json({ success: false, error: err.message });
