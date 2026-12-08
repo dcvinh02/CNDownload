@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title CN Video Scraper Pro
+title CN Video Scraper Pro v1.3
 
 where node >nul 2>nul
 if errorlevel 1 (

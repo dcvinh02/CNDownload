@@ -22,6 +22,8 @@ const {
 const {
   MOBILE_UA,
   DESKTOP_UA,
+  isPlaceholderMediaUrl,
+  extractMediaUrlsFromSniffEvents,
   runWebKitSniffer,
   resolveRedirect,
   parseBilibili,
@@ -30,9 +32,22 @@ const {
   parseXiaohongshu,
   parseKuaishou,
   parseJianying,
+  parseMangoTv,
+  resolveTencentCoverVid,
+  parseXigua,
+  parseWeTv,
   parseMangoTvMetadata,
   extractHtmlPageMetadata
 } = require('./custom_parsers');
+
+const {
+  analyzeBilibiliUrl,
+  mapBilibiliAnalysisToCnResult,
+  downloadBilibiliJob,
+  verifyCookieSession: verifyBilibiliCookieSession,
+  clearWbiCache: clearBilibiliWbiCache,
+  redactUrlSecrets
+} = require('./bilibili_engine');
 
 const {
   getYtDlpPath,
@@ -61,22 +76,21 @@ const {
  * API trả 412) — không phải video thật, không được coi là luồng tải được.
  */
 function isPlaceholderMedia(src = '') {
-  const u = String(src);
-  if (/^blob:/i.test(u) || /\/(?:error|loading|placeholder|default)[-_]?\w{0,8}\.mp4(?:[?#]|$)/i.test(u) || /hdslb\.com\/bfs\/static\/player\/media\//i.test(u)) return true;
-  let parsed;
-  try {
-    parsed = new URL(u);
-  } catch (_) {
-    return true;
+  return isPlaceholderMediaUrl(src);
+}
+
+function formatFriendlyPlatformHint(platformId, rawErrors = []) {
+  const joined = rawErrors.join(' | ');
+  if (/youku.*-6004|可疑违规/i.test(joined)) {
+    return 'Youku chặn truy cập ẩn danh (mã -6004 — hạn chế phát do IP/tài khoản). Hãy đăng nhập Youku trên trình duyệt rồi dán Cookie vào khung "Cookie phiên".';
   }
-  // Tài nguyên tĩnh của giao diện web (vd. Douyin lf-douyin-pc-web.douyinstatic.com/obj/douyin-pc-web/uuu_265.mp4 — clip 2,6 s
-  // không tiếng khi link video không tồn tại): không phải video người dùng
-  if (/static/i.test(parsed.hostname) || /\/(static|assets?)\//i.test(parsed.pathname)) return true;
-  // Link thống kê/quảng cáo (vd. WeTV h.trace.qq.com/bosskv?...) có thể chứa ".mp4" trong tham số nhưng không phải video
-  if (/(^|\.)(trace|beacon|log|logs|stat|stats|report|analytics|mcs)\./i.test(parsed.hostname) || /bosskv|beacon|\/report\b|\/log\b/i.test(parsed.pathname)) return true;
-  const l = u.toLowerCase();
-  const mediaPath = /\.(mp4|m3u8|flv|m4s|ts|mov|webm)$/i.test(parsed.pathname) || /\.(mp4|m3u8|flv)\b/i.test(parsed.pathname);
-  return !(mediaPath || l.includes('mime_type=video') || l.includes('aweme/v1/play') || (l.includes('xhscdn.com') && l.includes('stream')));
+  if (platformId === 'xigua' && /cookies.*needed/i.test(joined)) {
+    return 'Xigua Video yêu cầu Cookie phiên (ttwid). Hãy mở ixigua.com trên trình duyệt rồi dán Cookie vào khung "Cookie phiên".';
+  }
+  if (platformId === 'iqiyi' && /HTTP Error 400|Can't find any video/i.test(joined)) {
+    return 'iQIYI / iq.com từ chối yêu cầu tự động (HTTP 400 / DRM hoặc giới hạn khu vực). Hãy dán Cookie phiên hợp lệ từ trình duyệt.';
+  }
+  return joined;
 }
 
 async function analyzeVideo(params = {}) {
@@ -104,7 +118,7 @@ async function analyzeVideo(params = {}) {
   const skipSlowRedirect =
     initialVideoId &&
     platformCfg &&
-    ['douyin', 'kuaishou', 'bilibili', 'pipixia'].includes(platformCfg.id);
+    ['douyin', 'kuaishou', 'bilibili', 'pipixia', 'mangotv'].includes(platformCfg.id);
 
   let redirectRes = {
     finalUrl: extractedUrl,
@@ -165,10 +179,13 @@ async function analyzeVideo(params = {}) {
   const errors = [];
 
   // Bước 3: Chạy Native Auto-Extractor cho các nền tảng hỗ trợ sâu
+  let skipGenericFallbacks = false;
   try {
-    if (platformCfg.id === 'bilibili' && !resolvedUrl.includes('bilibili.tv')) {
+    if (platformCfg.id === 'bilibili') {
       result = await parseBilibili(urlInfo, { cookie: urlInfo.cookies });
-      traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
+      if (result.cleanUrl) methodInfo.cleanUrl = result.cleanUrl;
+      if (result.requiresAuthOrGeo) skipGenericFallbacks = true;
+      traceLogs.push(`[4. Engine] Thành công qua ${result.engine}${result.accessInfo?.isPreviewOnly ? ' (Cảnh báo: chỉ có bản xem thử)' : ''}`);
     } else if (platformCfg.id === 'pipixia') {
       result = await parsePipixia(urlInfo, { cookie: urlInfo.cookies });
       traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
@@ -184,21 +201,43 @@ async function analyzeVideo(params = {}) {
     } else if (platformCfg.id === 'jianying') {
       result = await parseJianying(urlInfo, { cookie: urlInfo.cookies });
       traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
+    } else if (platformCfg.id === 'mangotv') {
+      result = await parseMangoTv(urlInfo, { cookie: urlInfo.cookies });
+      traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
+    } else if (platformCfg.id === 'wetv') {
+      result = await parseWeTv(urlInfo, { cookie: urlInfo.cookies });
+      traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
+    } else if (platformCfg.id === 'xigua' && !urlInfo.cookies) {
+      result = await parseXigua(urlInfo, { cookie: urlInfo.cookies });
+      traceLogs.push(`[4. Engine] Thành công qua ${result.engine}`);
+    } else if (platformCfg.id === 'tencent' && !videoId && /\/x\/cover\//i.test(resolvedUrl)) {
+      const coverVid = await resolveTencentCoverVid(urlInfo, { cookie: urlInfo.cookies });
+      if (coverVid) {
+        urlInfo.videoId = coverVid;
+        methodInfo.cleanUrl = `https://v.qq.com/x/page/${coverVid}.html`;
+        methodInfo.embedUrl = `https://v.qq.com/txp/iframe/player.html?vid=${coverVid}`;
+        traceLogs.push(`[4. Tencent Cover] Tách được vid=${coverVid} từ trang bộ phim.`);
+      }
     }
   } catch (customErr) {
     errors.push(`Native Parser: ${customErr.message}`);
     traceLogs.push(`[4. Native Parser] Chuyển tiếp (${customErr.message})`);
+    // Không đẩy link Space/video đã xóa Bilibili sang yt-dlp hay WebKitSniffer gây chờ vô ích
+    if (platformCfg.id === 'bilibili' && /trang cá nhân UP chủ|không tồn tại, đã bị xóa/i.test(customErr.message)) {
+      throw customErr;
+    }
   }
 
   // Bước 4: Chạy yt-dlp Core Engine nếu chưa có directVideoUrl
-  if (!result || !result.directVideoUrl) {
+  const skipYtDlpPlatforms = new Set(['kuaishou', 'pipixia', 'jianying']);
+  if (!skipGenericFallbacks && (!result || !result.directVideoUrl) && !skipYtDlpPlatforms.has(platformCfg.id)) {
     const useMobile = ['douyin', 'kuaishou', 'pipixia', 'xiaohongshu', 'jianying'].includes(platformCfg.id);
-    const urlForYtDlp = methodInfo.cleanUrl || resolvedUrl;
+    const urlForYtDlp = method !== 'auto' ? methodInfo.targetUrl || resolvedUrl : methodInfo.cleanUrl || resolvedUrl;
 
     try {
       const ytdlpRes = await extractWithYtDlp(urlForYtDlp, {
         cookie: urlInfo.cookies,
-        domain: `.${platformCfg.domains[0]}`,
+        // Không ép platformCfg.domains[0] để tự suy đúng miền (.iq.com, .qq.com, .rednote.com, .capcut.com, .bilibili.tv)
         cookiesFromBrowser,
         referer: resolvedUrl,
         userAgent: useMobile ? MOBILE_UA : DESKTOP_UA
@@ -208,7 +247,7 @@ async function analyzeVideo(params = {}) {
         platform: platformCfg.id,
         platformName: platformCfg.name,
         ...ytdlpRes,
-        videoId: ytdlpRes.videoId || videoId || 'unknown',
+        videoId: ytdlpRes.videoId || urlInfo.videoId || videoId || 'unknown',
         embedUrl: methodInfo.embedUrl || resolvedUrl
       };
       traceLogs.push(`[5. Engine] Trích xuất thành công qua ${result.engine}`);
@@ -218,34 +257,36 @@ async function analyzeVideo(params = {}) {
     }
   }
 
-  // Bước 5: Universal WebKit Sniffer (Dò tự động cả Embed Player lẫn Mobile H5 URL)
-  if (!result || !result.directVideoUrl) {
-    const candidateUrls = [
-      methodInfo.embedUrl,
-      methodInfo.mobileUrl,
-      methodInfo.utmUrl,
-      resolvedUrl
-    ].filter(Boolean);
+  // Bước 5: Universal WebKit/Chromium Sniffer (bỏ URL API JSON, ưu tiên resolvedUrl cho nền tảng cần token/path gốc)
+  if (!skipGenericFallbacks && (!result || !result.directVideoUrl)) {
+    const preferResolved = ['xiaohongshu', 'iqiyi', 'mangotv', 'wetv', 'jianying', 'youku', 'tencent', 'xigua'].includes(platformCfg.id);
+    const candidateUrls = (preferResolved
+      ? [resolvedUrl, methodInfo.embedUrl, methodInfo.mobileUrl]
+      : [methodInfo.embedUrl, methodInfo.mobileUrl, resolvedUrl, methodInfo.utmUrl]
+    ).filter((u) => u && !/\/bds\/webapi\/|pcweb\.api\.mgtv\.com/i.test(u));
 
-    const uniqueCandidates = [...new Set(candidateUrls)].slice(0, 2);
+    const uniqueCandidates = [...new Set(candidateUrls)].slice(0, 3);
     for (const sniffUrl of uniqueCandidates) {
       try {
         const useMobile = sniffUrl.includes('m.') || sniffUrl.includes('h5.') || sniffUrl.includes('c.kuaishou');
-        const sniffRes = await runWebKitSniffer(sniffUrl, useMobile ? MOBILE_UA : DESKTOP_UA, 8000, {
+        const sniffRes = await runWebKitSniffer(sniffUrl, useMobile ? MOBILE_UA : DESKTOP_UA, 10000, {
           cookie: urlInfo.cookies
         });
-        const videoEv = (sniffRes.events || []).find(
-          (e) => (e.type === 'video_dom' || e.type === 'resource_stream') && e.data?.src && !isPlaceholderMedia(e.data.src)
-        );
-        if (videoEv && videoEv.data.src) {
+        const discoveredUrls = extractMediaUrlsFromSniffEvents(sniffRes.events || []);
+        const firstSrc = discoveredUrls[0] || '';
+        if (firstSrc) {
           const htmlMeta = extractHtmlPageMetadata(
             urlInfo.html,
-            sniffRes.finalInfo?.title || videoEv.data.title || `${platformCfg.name} ${videoId || ''}`
+            sniffRes.finalInfo?.title || `${platformCfg.name} ${urlInfo.videoId || videoId || ''}`
           );
+          const sniffHeaders = {
+            'User-Agent': useMobile ? MOBILE_UA : DESKTOP_UA,
+            Referer: sniffRes.finalInfo?.href || sniffUrl
+          };
           result = {
             platform: platformCfg.id,
             platformName: platformCfg.name,
-            videoId: videoId || extractVideoId(platformCfg.id, sniffRes.finalInfo?.href || '') || 'unknown',
+            videoId: urlInfo.videoId || videoId || extractVideoId(platformCfg.id, sniffRes.finalInfo?.href || '') || 'unknown',
             title: htmlMeta.title || sniffRes.finalInfo?.title || `${platformCfg.name} Video`,
             description: htmlMeta.description || '',
             author: platformCfg.company,
@@ -253,28 +294,22 @@ async function analyzeVideo(params = {}) {
             duration: 0,
             stats: {},
             embedUrl: methodInfo.embedUrl || sniffUrl,
-            directVideoUrl: videoEv.data.src,
-            formats: [
-              {
-                formatId: 'webkit-auto-stream',
-                quality: /\.m3u8/i.test(videoEv.data.src) ? 'HD HLS Stream (Auto-Discovered)' : 'HD Direct Stream (Auto-Discovered)',
-                ext: /\.m3u8/i.test(videoEv.data.src) ? 'm3u8' : 'mp4',
-                url: videoEv.data.src,
-                hasAudio: true,
-                noWatermark: true,
-                headers: {
-                  'User-Agent': useMobile ? MOBILE_UA : DESKTOP_UA,
-                  Referer: sniffUrl
-                }
-              }
-            ],
-            downloadHeaders: {
-              'User-Agent': useMobile ? MOBILE_UA : DESKTOP_UA,
-              Referer: sniffUrl
-            },
+            directVideoUrl: firstSrc,
+            formats: discoveredUrls.slice(0, 5).map((u, idx) => ({
+              formatId: `webkit-auto-stream-${idx + 1}`,
+              quality: /\.m3u8/i.test(u)
+                ? `HD HLS Stream ${idx > 0 ? `#${idx + 1} ` : ''}(Auto-Discovered)`
+                : `HD Direct Stream ${idx > 0 ? `#${idx + 1} ` : ''}(Auto-Discovered)`,
+              ext: /\.m3u8/i.test(u) ? 'm3u8' : 'mp4',
+              url: u,
+              hasAudio: true,
+              noWatermark: true,
+              headers: sniffHeaders
+            })),
+            downloadHeaders: sniffHeaders,
             engine: 'Universal WebKit Auto-Stream Sniffer'
           };
-          traceLogs.push(`[6. Auto-Sniffer] Bắt thành công luồng video từ ${sniffUrl}`);
+          traceLogs.push(`[6. Auto-Sniffer] Bắt thành công ${discoveredUrls.length} luồng video từ ${sniffUrl}`);
           break;
         }
       } catch {}
@@ -303,7 +338,7 @@ async function analyzeVideo(params = {}) {
       directVideoUrl: null,
       formats: [],
       requiresAuthOrGeo: true,
-      authHint: errors.join(' | '),
+      authHint: formatFriendlyPlatformHint(platformCfg.id, errors),
       engine: 'SSR Metadata & oEmbed Inspector'
     };
   }
@@ -354,6 +389,9 @@ function sanitizeFilename(name) {
  * Loại bỏ đệ quy mọi trường nhạy cảm (cookie, token, authorization...) trước khi lưu file .metadata.json
  */
 function sanitizeMetadataForDisk(obj) {
+  if (typeof obj === 'string') {
+    return /^https?:\/\//i.test(obj) && obj.includes('?') ? redactUrlSecrets(obj) : obj;
+  }
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map(sanitizeMetadataForDisk);
   const clean = {};
@@ -364,9 +402,13 @@ function sanitizeMetadataForDisk(obj) {
     'authorization',
     'token',
     'access_token',
+    'refresh_token',
     'sessionid',
     'sessdata',
-    'bili_jct'
+    'bili_jct',
+    'dedeuserid',
+    'dedeuserid__ckmd5',
+    'ac_time_value'
   ]);
   for (const [k, v] of Object.entries(obj)) {
     if (forbiddenKeys.has(String(k).toLowerCase())) continue;
@@ -389,7 +431,9 @@ async function startRealDownload(jobParams) {
     headers = {},
     cookie = '',
     cookiesFromBrowser = 'none',
-    metadata = null
+    metadata = null,
+    biliStream = null,
+    biliAudioStream = null
   } = jobParams;
 
   // Chống nhấn trùng lặp (Deduplication): Kiểm tra nếu video + format này đang được tải
@@ -460,7 +504,137 @@ async function startRealDownload(jobParams) {
     let needYtDlpMerge = Boolean(requiresYtDlpMerge || hasAudio === false);
 
     try {
-      if (!currentDirectUrl && targetUrl) {
+      // Luồng tải Bilibili chuyên biệt (nâng cấp từ BiliDownloader): HTTP Range + mirror fallback + refresh URL
+      // + ghép DASH / nối đa đoạn durl[] lossless bằng FFmpeg + Download Integrity Checker bắt buộc.
+      if (platform === 'bilibili' && !String(formatId || '').startsWith('webkit-')) {
+        let biliMeta = metadata?.data || null;
+        let resolvedBiliStream =
+          biliStream ||
+          (biliMeta?.formats || []).find((f) => formatId && f.formatId === formatId)?.biliStream ||
+          (biliMeta?.formats || [])[0]?.biliStream ||
+          null;
+        let resolvedBiliAudio =
+          biliAudioStream ||
+          (biliMeta?.formats || []).find((f) => formatId && f.formatId === formatId)?.biliAudioStream ||
+          (biliMeta?.formats || [])[0]?.biliAudioStream ||
+          null;
+
+        if (!resolvedBiliStream && targetUrl) {
+          jobState.speedText = 'Đang lấy luồng Bilibili (WBI DASH)...';
+          const freshBili = await analyzeBilibiliUrl(targetUrl, { cookie });
+          const mapped = mapBilibiliAnalysisToCnResult(freshBili.data);
+          biliMeta = mapped;
+          const picked =
+            (formatId && mapped.formats.find((f) => f.formatId === formatId)) || mapped.formats[0] || null;
+          if (!picked?.biliStream) {
+            throw new Error(mapped.accessInfo?.userMessage || 'Không tìm thấy luồng video Bilibili khả dụng.');
+          }
+          resolvedBiliStream = picked.biliStream;
+          resolvedBiliAudio = picked.biliAudioStream || null;
+          if (mapped.title && (!jobState.title || jobState.title.startsWith('Video_'))) {
+            jobState.title = mapped.title;
+          }
+        }
+
+        if (jobState.status === 'cancelled') return;
+
+        if (resolvedBiliStream) {
+          const desiredFmt = (outputFormat || 'mp4').toLowerCase();
+          const directBiliExts = new Set(['mp4', 'mkv', 'mov', 'mp3', 'm4a', 'flac', 'wav']);
+          const dlFmt = directBiliExts.has(desiredFmt) ? desiredFmt : 'mp4';
+          const biliOutPath = dlFmt === 'mp4' ? outputPath : path.join(platformDir, `${baseName}.${dlFmt}`);
+          jobState.outputPath = biliOutPath;
+          jobState.fileName = path.basename(biliOutPath);
+          jobState.ext = dlFmt;
+
+          const biliRes = await downloadBilibiliJob({
+            videoStream: resolvedBiliStream,
+            audioStream: resolvedBiliAudio,
+            bvid: biliMeta?.bvid || (/^BV/i.test(videoId) ? videoId : null),
+            aid: biliMeta?.aid || (/^av\d+$/i.test(videoId) ? videoId.slice(2) : null),
+            cid: biliMeta?.cid || null,
+            epId: biliMeta?.epId || null,
+            sourceUrl: biliMeta?.cleanUrl || targetUrl || '',
+            duration: Number(biliMeta?.duration) || 0,
+            accessInfo: biliMeta?.accessInfo || null,
+            outputPath: biliOutPath,
+            outputFormat: dlFmt,
+            cookie,
+            abortSignal: abortController.signal,
+            cancelHandle,
+            onProgress: (p) => {
+              if (jobState.status === 'cancelled') return;
+              if (typeof p.progress === 'number') jobState.progress = Math.max(jobState.progress, Math.min(99, p.progress));
+              if (typeof p.downloadedBytes === 'number') jobState.downloadedBytes = p.downloadedBytes;
+              if (typeof p.totalBytes === 'number' && p.totalBytes > 0) jobState.totalBytes = p.totalBytes;
+              if (p.speedText) jobState.speedText = p.speedText;
+            }
+          });
+
+          if (jobState.status === 'cancelled') return;
+
+          jobState.downloadPhaseDone = true;
+          jobState.originalDownloadedPath = biliOutPath;
+          jobState.integrityVerdict = biliRes.verdict;
+          jobState.integritySummary = biliRes.summary;
+          jobState.isPreviewOnly = biliRes.verdict === 'PREVIEW_ONLY';
+          jobState.avDriftSec = biliRes.avDriftSec;
+
+          if (directBiliExts.has(desiredFmt)) {
+            jobState.outputPath = biliOutPath;
+            jobState.fileName = path.basename(biliOutPath);
+            jobState.ext = dlFmt;
+            jobState.outputDurationSec = biliRes.duration;
+            jobState.vcodec = biliRes.vcodec;
+            jobState.acodec = biliRes.acodec;
+            jobState.hasAudio = biliRes.hasAudio;
+            jobState.audioStatusText = biliRes.audioStatusText;
+
+            const finalStat = fs.statSync(biliOutPath);
+            jobState.totalBytes = finalStat.size;
+            jobState.downloadedBytes = finalStat.size;
+            jobState.progress = 100;
+            jobState.status = 'completed';
+            if (biliRes.warning) {
+              jobState.partialWarning = biliRes.warning;
+              jobState.speedText = `Bản xem thử • ${biliRes.warning}`;
+            } else {
+              jobState.speedText = `Hoàn tất • ${biliRes.summary}`;
+            }
+            jobState.completedAt = new Date().toISOString();
+
+            try {
+              const finalMeta = {
+                ...(safeMetadata || {}),
+                finalOutput: {
+                  fileName: jobState.fileName,
+                  outputPath: jobState.outputPath,
+                  format: jobState.ext,
+                  fileSize: finalStat.size,
+                  vcodec: jobState.vcodec,
+                  acodec: jobState.acodec,
+                  hasAudio: jobState.hasAudio,
+                  audioStatusText: jobState.audioStatusText,
+                  integrityVerdict: biliRes.verdict,
+                  actualDurationSec: biliRes.duration,
+                  expectedDurationSec: Number(biliMeta?.duration) || 0,
+                  isPreviewOnly: jobState.isPreviewOnly,
+                  completedAt: jobState.completedAt
+                }
+              };
+              fs.writeFileSync(metaPath, JSON.stringify(finalMeta, null, 2), 'utf8');
+            } catch {}
+
+            downloadControllers.delete(jobId);
+            return;
+          }
+
+          // Các định dạng đặc biệt (webm/avi/flv/gif): đã có file MP4 đã xác minh tại outputPath -> chuyển sang startConversionJob bên dưới
+          if (biliRes.warning) jobState.partialWarning = biliRes.warning;
+        }
+      }
+
+      if (!jobState.downloadPhaseDone && !currentDirectUrl && targetUrl) {
         jobState.speedText = 'Đang lấy luồng gốc...';
         const fresh = await analyzeVideo({
           rawInput: targetUrl,
@@ -503,6 +677,7 @@ async function startRealDownload(jobParams) {
         }
       })();
 
+      if (!jobState.downloadPhaseDone) {
       if (isDirectHttpMp4) {
         const reqHeaders = {
           'User-Agent': currentHeaders['User-Agent'] || DESKTOP_UA,
@@ -550,24 +725,25 @@ async function startRealDownload(jobParams) {
         await pipeline(nodeReadable, fileStream, { signal: abortController.signal });
       } else {
         // Luồng M3U8 / DASH (.m4s) / Bilibili -> dùng yt-dlp + FFmpeg để ghép Video H.264 + Audio AAC
-        // Luồng HLS bắt trực tiếp từ trình phát (webkit-auto-stream): tải thẳng luồng đó. Tải lại theo link trang
-        // phụ thuộc trình trích xuất yt-dlp của nền tảng (vd. WeTV đang lỗi "Unable to extract next.js data").
-        const isSniffedHls = String(formatId || '').startsWith('webkit-') && /\.m3u8/i.test(currentDirectUrl || '');
-        const urlToDownload = isSniffedHls ? currentDirectUrl : targetUrl || currentDirectUrl;
+        // Luồng HLS bắt trực tiếp từ API native/trình phát (webkit- / mgtv- / wetv- / xigua-): tải thẳng link .m3u8 đó
+        // thay vì gọi lại extractor trang web dễ lỗi của yt-dlp.
+        const isDirectHls =
+          /^(?:webkit|mgtv|wetv|xigua|ks|jianying|ppx)-/i.test(String(formatId || '')) &&
+          /\.m3u8(?:[?#]|$)/i.test(currentDirectUrl || '');
+        const urlToDownload = isDirectHls ? currentDirectUrl : targetUrl || currentDirectUrl;
         if (!urlToDownload) {
           throw new Error('Không tìm thấy luồng tải hợp lệ.');
         }
 
-        const primaryDomain = platformDomains[0] ? `.${platformDomains[0]}` : undefined;
         await downloadWithYtDlp(
           urlToDownload,
           outputPath,
           {
             formatId,
             cookie,
-            domain: primaryDomain,
             cookiesFromBrowser,
-            referer: currentHeaders.Referer || urlToDownload
+            referer: currentHeaders.Referer || urlToDownload,
+            userAgent: currentHeaders['User-Agent'] || DESKTOP_UA
           },
           (prog) => {
             if (jobState.status === 'cancelled') return;
@@ -576,6 +752,7 @@ async function startRealDownload(jobParams) {
           },
           cancelHandle
         );
+      }
       }
 
       if (jobState.status === 'cancelled') return;
@@ -723,14 +900,14 @@ async function startRealDownload(jobParams) {
         jobState.speedText = 'Đã hủy tải';
         jobState.error = null;
         if (!jobState.downloadPhaseDone) {
-          cleanupPartialFiles(outputPath, metaPath);
+          cleanupPartialFiles(jobState.outputPath || outputPath, metaPath);
         }
         return;
       }
       jobState.status = 'failed';
       jobState.error = err.message;
       if (!jobState.downloadPhaseDone) {
-        cleanupPartialFiles(outputPath, null);
+        cleanupPartialFiles(jobState.outputPath || outputPath, null);
       }
     }
   })();
@@ -780,7 +957,7 @@ function cancelDownloadJob(jobId) {
   return { success: true, job };
 }
 
-const MEDIA_EXT_REGEX = /\.(mp4|mov|mkv|webm|avi|flv|mp3|wav|gif)$/i;
+const MEDIA_EXT_REGEX = /\.(mp4|mov|mkv|webm|avi|flv|mp3|m4a|flac|wav|gif)$/i;
 
 /**
  * Xóa 1 mục khỏi danh sách hiển thị (và tùy chọn xóa luôn file trên ổ cứng)
@@ -809,6 +986,9 @@ function isTempMediaFile(f) {
   return (
     !MEDIA_EXT_REGEX.test(f) ||
     f.includes('.part_') ||
+    f.includes('.muxing.') ||
+    f.includes('.concat.') ||
+    f.includes('.joined.') ||
     f.includes('_fixing_') ||
     f.endsWith('_fixing.mp4') ||
     f.startsWith('preview_voice_') ||
@@ -992,7 +1172,9 @@ async function downloadFromLink({ url, outputFormat = 'mp4', cookie = '', analys
     outputFormat,
     headers: (chosen && chosen.headers) || info.downloadHeaders || {},
     cookie,
-    metadata: r
+    metadata: r,
+    biliStream: (chosen && chosen.biliStream) || null,
+    biliAudioStream: (chosen && chosen.biliAudioStream) || null
   });
   return { analysis: r, chosen, job: out.job, alreadyDownloading: Boolean(out.alreadyDownloading) };
 }
@@ -1009,5 +1191,7 @@ module.exports = {
   sanitizeMetadataForDisk,
   activeDownloads,
   getYtDlpPath,
-  getFfmpegPath
+  getFfmpegPath,
+  verifyBilibiliCookieSession,
+  clearBilibiliWbiCache
 };

@@ -273,13 +273,42 @@ function updateActivePlatformFolderDisplay(platformId) {
   }
 }
 
+let sidebarCollapsed = false;
+try {
+  sidebarCollapsed = localStorage.getItem('sidebarCollapsed') === '1';
+} catch (_) {}
+
+function applySidebarCollapsedState() {
+  const ws = document.getElementById('appWorkspace') || document.querySelector('.workspace');
+  const btn = document.getElementById('sidebarToggleBtn');
+  if (ws && ws.classList) {
+    ws.classList.toggle('sidebar-collapsed', Boolean(sidebarCollapsed));
+  }
+  if (btn) {
+    btn.textContent = sidebarCollapsed ? '»' : '«';
+    btn.title = sidebarCollapsed ? 'Mở rộng thanh 12 nền tảng' : 'Thu gọn thanh 12 nền tảng';
+  }
+}
+
+function togglePlatformSidebar(force = null) {
+  sidebarCollapsed = typeof force === 'boolean' ? force : !sidebarCollapsed;
+  try {
+    localStorage.setItem('sidebarCollapsed', sidebarCollapsed ? '1' : '0');
+  } catch (_) {}
+  applySidebarCollapsedState();
+  setTimeout(() => {
+    if (typeof renderSubEdCanvasFrame === 'function') renderSubEdCanvasFrame();
+  }, 200);
+}
+
 function renderPlatforms() {
+  applySidebarCollapsedState();
   const list = document.getElementById('platformList');
   if (!list) return;
   const totalFiles = Object.values(platformFileCounts).reduce((a, b) => a + b, 0);
 
   const autoHtml = `
-    <div class="platform-item ${selectedPlatformId === 'auto' ? 'active' : ''}" onclick="selectPlatform('auto')">
+    <div class="platform-item ${selectedPlatformId === 'auto' ? 'active' : ''}" onclick="selectPlatform('auto')" title="Tất cả nền tảng (${totalFiles} file đã lưu)">
       <span class="p-dot" style="background: #2563eb"></span>
       <div class="p-info">
         <div class="p-name">Tất cả nền tảng (Auto)</div>
@@ -295,7 +324,7 @@ function renderPlatforms() {
       const isCustom = storageConfig?.platforms?.[p.id]?.isCustom;
       const count = platformFileCounts[p.id] || 0;
       return `
-      <div class="platform-item ${selectedPlatformId === p.id ? 'active' : ''}" onclick="selectPlatform('${p.id}')">
+      <div class="platform-item ${selectedPlatformId === p.id ? 'active' : ''}" onclick="selectPlatform('${p.id}')" title="${escapeHtml(p.name)} — 📁 ${escapeHtml(folderName)} (${count} file)">
         <span class="p-dot" style="background: ${p.color}"></span>
         <div class="p-info">
           <div class="p-name">${escapeHtml(p.name)}</div>
@@ -358,6 +387,54 @@ function updateMultiLinkCount() {
 }
 let activeLinkBatchId = null;
 let linkBatchTimer = null;
+function getSingleSessionCookie() {
+  return (document.getElementById('singleCookieInput')?.value || '').trim();
+}
+
+function toggleSingleCookieVisibility() {
+  const el = document.getElementById('singleCookieInput');
+  if (el) el.classList.toggle('masked');
+}
+
+async function verifySingleBilibiliCookie() {
+  const cookie = getSingleSessionCookie();
+  const hint = document.getElementById('singleCookieStatusHint');
+  const btn = document.getElementById('verifySingleBiliCookieBtn');
+  if (!hint) return;
+  if (!cookie) {
+    hint.style.color = '#64748b';
+    hint.textContent = 'Chưa nhập Cookie — đang dùng chế độ khách (tự cấp guest buvid3/buvid4 chống HTTP 412).';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  hint.style.color = '#1d4ed8';
+  hint.textContent = '⏳ Đang xác minh phiên đăng nhập & quyền VIP qua Bilibili API...';
+  try {
+    const res = await fetch('/api/bilibili/verify-cookie', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookie })
+    });
+    const d = await res.json();
+    if (!d.success) throw new Error(d.error || 'Xác minh thất bại');
+    hint.style.color = d.isLogin ? '#047857' : d.authState === 'network_blocked' ? '#b45309' : '#b91c1c';
+    hint.textContent = `${d.isVip ? '👑 ' : d.isLogin ? '✅ ' : '⚠️ '}${d.verifyMessage || d.message || ''}`;
+  } catch (e) {
+    hint.style.color = '#b91c1c';
+    hint.textContent = `❌ Lỗi kiểm tra Cookie: ${e.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function analyzeBilibiliPart(partUrl) {
+  const input = document.getElementById('urlInput');
+  if (input && partUrl) {
+    input.value = partUrl;
+    analyzeVideo();
+  }
+}
+
 async function startMultiLinkDownload() {
   const text = document.getElementById('multiLinkInput')?.value || '';
   const links = extractAllLinksClient(text);
@@ -370,7 +447,8 @@ async function startMultiLinkDownload() {
       body: JSON.stringify({
         links,
         outputFormat: document.getElementById('multiLinkFormat')?.value || 'mp4',
-        concurrency: parseInt(document.getElementById('multiLinkConcurrency')?.value || '2', 10)
+        concurrency: parseInt(document.getElementById('multiLinkConcurrency')?.value || '2', 10),
+        cookie: getSingleSessionCookie()
       })
     });
     const data = await res.json();
@@ -475,7 +553,8 @@ async function analyzeVideo() {
       body: JSON.stringify({
         rawInput,
         method: selectedMethod,
-        platformId: selectedPlatformId
+        platformId: selectedPlatformId,
+        cookie: getSingleSessionCookie()
       })
     });
     const payload = await res.json();
@@ -487,7 +566,14 @@ async function analyzeVideo() {
       updateActivePlatformFolderDisplay(payload.platform);
     }
     renderResult(payload);
-    toast(`Đã trích xuất thành công từ ${payload.platformName}!`);
+    const hasStream = Boolean((payload.data?.formats || []).length > 0 || payload.data?.directVideoUrl);
+    if (!hasStream) {
+      toast(`⚠️ Chưa lấy được luồng tải từ ${payload.platformName}. Xem lý do ở khung kết quả.`, 'warn');
+    } else if (payload.data?.accessInfo?.isPreviewOnly) {
+      toast(`⚠️ ${payload.platformName}: chỉ có bản xem thử (thiếu quyền VIP / Sạc pin UPOWER).`, 'warn');
+    } else {
+      toast(`Đã trích xuất thành công từ ${payload.platformName}!`);
+    }
   } catch (e) {
     toast('Lỗi: ' + e.message, 'error');
   } finally {
@@ -512,6 +598,41 @@ function renderResult(payload) {
   document.getElementById('resIdTag').textContent = info.videoId ? `ID: ${info.videoId}` : '';
 
   document.getElementById('resTitle').textContent = info.title || 'Không có tiêu đề';
+
+  const warnBox = document.getElementById('resAccessWarningBox');
+  if (warnBox) {
+    const warnMsg = info.accessInfo?.userMessage || (info.requiresAuthOrGeo && info.authHint ? `Không lấy được luồng video: ${info.authHint}` : '');
+    if (warnMsg) {
+      const isErr = info.accessInfo?.status === 'region_blocked' || info.accessInfo?.status === 'restricted' || info.requiresAuthOrGeo;
+      warnBox.style.background = isErr ? '#fef2f2' : '#fffbeb';
+      warnBox.style.borderColor = isErr ? '#fca5a5' : '#fcd34d';
+      warnBox.style.color = isErr ? '#991b1b' : '#92400e';
+      warnBox.textContent = `${isErr ? '🚫 ' : '⚠️ '}${warnMsg}`;
+      warnBox.style.display = 'block';
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
+
+  const partsWrap = document.getElementById('resBiliPartsWrap');
+  const partsList = document.getElementById('resBiliPartsList');
+  const partsCount = document.getElementById('resBiliPartsCount');
+  if (partsWrap && partsList) {
+    const pages = Array.isArray(info.pages) ? info.pages : [];
+    if (payload.platform === 'bilibili' && pages.length > 1) {
+      if (partsCount) partsCount.textContent = `${pages.length} phần • đang chọn P${info.selectedPageNum || 1}`;
+      partsList.innerHTML = pages
+        .map((pg) => {
+          const active = Number(pg.page) === Number(info.selectedPageNum || 1);
+          return `<button type="button" class="btn-sm" style="${active ? 'background:#06b6d4;color:#fff;border-color:#06b6d4;' : ''}" title="${escapeHtml(pg.title || '')}" onclick="analyzeBilibiliPart('${escapeHtml(pg.url || '')}')">P${pg.page}: ${escapeHtml(String(pg.title || '').slice(0, 22))}</button>`;
+        })
+        .join('');
+      partsWrap.style.display = 'block';
+    } else {
+      partsWrap.style.display = 'none';
+      partsList.innerHTML = '';
+    }
+  }
   document.getElementById('resAuthor').textContent = info.author || 'Unknown';
   document.getElementById('resDuration').textContent = fmtDur(info.duration);
   document.getElementById('resViews').textContent = fmtNum(info.stats?.views || info.stats?.playCount);
@@ -557,7 +678,10 @@ function renderResult(payload) {
   document.getElementById('streamCountLabel').textContent = `${streams.length} luồng khả dụng`;
 
   if (streams.length === 0) {
-    sList.innerHTML = `<div class="empty-hint">Hệ thống sẽ tự động tải qua yt-dlp / WebKit Sniffer khi bấm Tải Video.</div>`;
+    const emptyReason = info.accessInfo?.userMessage || info.authHint;
+    sList.innerHTML = emptyReason
+      ? `<div class="empty-hint" style="color:#991b1b;">Không có luồng tải khả dụng. ${escapeHtml(emptyReason)}</div>`
+      : `<div class="empty-hint">Hệ thống sẽ tự động tải qua yt-dlp / WebKit Sniffer khi bấm Tải Video.</div>`;
   } else {
     sList.innerHTML = streams
       .map((s, idx) => {
@@ -582,6 +706,17 @@ function renderResult(payload) {
       `;
       })
       .join('');
+  }
+
+  const lockedHint = document.getElementById('resLockedQualitiesHint');
+  if (lockedHint) {
+    const locked = Array.isArray(info.lockedQualities) ? info.lockedQualities : [];
+    if (locked.length > 0) {
+      lockedHint.textContent = `🔒 Chất lượng cao hơn cần Cookie đăng nhập / VIP Bilibili: ${locked.map((q) => q.qualityLabel).join(', ')}.`;
+      lockedHint.style.display = 'block';
+    } else {
+      lockedHint.style.display = 'none';
+    }
   }
 }
 
@@ -709,6 +844,9 @@ async function triggerDownload() {
         requiresYtDlpMerge: Boolean(info.requiresYtDlpMerge || chosen?.isDashM4s || chosen?.hasAudio === false),
         outputFormat,
         headers: chosen?.headers || info.downloadHeaders || {},
+        cookie: getSingleSessionCookie(),
+        biliStream: chosen?.biliStream || null,
+        biliAudioStream: chosen?.biliAudioStream || null,
         metadata: currentResult
       })
     });
@@ -837,6 +975,15 @@ async function loadDownloads() {
     }
 
     const activeFileNames = new Set(jobs.map((j) => j.fileName));
+    // Tra cứu nhanh các video đã hoàn thành lồng tiếng: video gốc -> đường dẫn bản lồng tiếng
+    const completedDubBySource = new Map();
+    for (const dj of dubbingCatalog.jobs || []) {
+      if (dj.status === 'completed' && (dj.outputPath || dj.outputVideoPath)) {
+        const outP = dj.outputPath || dj.outputVideoPath;
+        if (dj.videoPath) completedDubBySource.set(dj.videoPath, outP);
+        completedDubBySource.set(outP, outP);
+      }
+    }
 
     const jobsHtml = jobs
       .map((j) => {
@@ -846,6 +993,7 @@ async function loadDownloads() {
         const isDone = j.status === 'completed';
         const isFailed = j.status === 'failed';
         const extUpper = (j.ext || j.desiredFormat || 'mp4').toUpperCase();
+        const dubbedPathForJob = isDone && j.outputPath ? completedDubBySource.get(j.outputPath) || '' : '';
 
         return `
         <div class="dl-item">
@@ -857,7 +1005,7 @@ async function loadDownloads() {
             </div>
             <div class="dl-sub">
               ${isRunning ? `🔄 Đang xử lý (${j.progress || 0}% • ${escapeHtml(j.speedText || '')}) — Lưu tại: ${escapeHtml(j.saveDir || '')}` : ''}
-              ${isDone ? `✅ Hoàn tất (${fmtSizeMB(j.totalBytes)} MB • ${escapeHtml(j.audioStatusText || 'Đã xác minh')}) — 📁 ${escapeHtml(j.outputPath || '')}` : ''}
+              ${isDone ? (j.isPreviewOnly ? `⚠️ Chỉ tải được bản xem thử (${fmtSizeMB(j.totalBytes)} MB • ${escapeHtml(j.audioStatusText || '')}) — 📁 ${escapeHtml(j.outputPath || '')}` : `✅ Hoàn tất (${fmtSizeMB(j.totalBytes)} MB • ${escapeHtml(j.integritySummary || j.audioStatusText || 'Đã xác minh')}) — 📁 ${escapeHtml(j.outputPath || '')}`) : ''}
               ${isDone && j.partialWarning ? `<br><span style="color:var(--warn, #d97706);">⚠️ ${escapeHtml(j.partialWarning)}</span>` : ''}
               ${isCancelled ? `🛑 ${escapeHtml(j.error || j.speedText || 'Đã dừng / hủy tải theo yêu cầu')}` : ''}
               ${isFailed ? `❌ Lỗi: ${escapeHtml(j.error || 'Không xác định')}` : ''}
@@ -874,7 +1022,11 @@ async function loadDownloads() {
               isDone && j.outputPath
                 ? `
               <button class="btn-sm" onclick="playDownloadedVideo('${escapeHtml(j.outputPath)}', '${escapeHtml(j.title || j.fileName)}')">▶ Phát</button>
-              <button class="btn-sm" style="border-color:#a7f3d0;color:#047857;" onclick="openDubbingForFile('${escapeHtml(j.outputPath)}')">🎙️ Lồng tiếng</button>
+              ${
+                dubbedPathForJob
+                  ? `<button class="btn-sm" style="border-color:#c7d2fe;background:#eef2ff;color:#4338ca;" onclick="openSubtitleEditorForFile('${escapeHtml(dubbedPathForJob)}')">🎬 Phụ đề</button>`
+                  : `<button class="btn-sm" style="border-color:#a7f3d0;color:#047857;" onclick="openDubbingForFile('${escapeHtml(j.outputPath)}')">🎙️ Lồng tiếng</button>`
+              }
               <button class="btn-sm" onclick="openConverterForFile('${escapeHtml(j.outputPath)}')">🔄 Đổi định dạng</button>
               <button class="btn-sm" onclick="openFileInFinder('${escapeHtml(j.outputPath)}')">📂 Mở thư mục</button>
             `
@@ -915,6 +1067,8 @@ async function loadDownloads() {
             .replace(/_\d{5}$/, '')
             .trim() ||
           f.fileName;
+        const canProcessVideo = f.ext === 'mp4' || f.ext === 'mov' || f.ext === 'mkv' || f.ext === 'webm';
+        const dubbedTargetForFile = f.isDubbed ? f.filePath : completedDubBySource.get(f.filePath) || '';
         return `
           <div class="dl-item">
             ${thumbHtml}
@@ -930,8 +1084,10 @@ async function loadDownloads() {
             <div class="dl-actions">
               <button class="btn-sm" onclick="playDownloadedVideo('${escapeHtml(f.filePath)}', '${escapeHtml(f.fileName)}')">▶ Phát</button>
               ${
-                !f.isDubbed && (f.ext === 'mp4' || f.ext === 'mov' || f.ext === 'mkv' || f.ext === 'webm')
-                  ? `<button class="btn-sm" style="border-color:#a7f3d0;color:#047857;" onclick="openDubbingForFile('${escapeHtml(f.filePath)}')">🎙️ Lồng tiếng</button>`
+                canProcessVideo
+                  ? dubbedTargetForFile
+                    ? `<button class="btn-sm" style="border-color:#c7d2fe;background:#eef2ff;color:#4338ca;" onclick="openSubtitleEditorForFile('${escapeHtml(dubbedTargetForFile)}')" title="Video đã hoàn thành lồng tiếng — bấm để chuyển sang Phụ đề & Smart Blur (tự dùng lại Cache OCR & Timestamp đã dịch)">🎬 Phụ đề</button>`
+                    : `<button class="btn-sm" style="border-color:#a7f3d0;color:#047857;" onclick="openDubbingForFile('${escapeHtml(f.filePath)}')">🎙️ Lồng tiếng</button>`
                   : ''
               }
               <button class="btn-sm" style="border-color:#93c5fd;color:#1d4ed8;" onclick="openConverterForFile('${escapeHtml(f.filePath)}')">🔄 Đổi định dạng</button>
@@ -1572,10 +1728,13 @@ function renderLocalModelsGrid(models) {
 function onChangeTranslationProvider() {
   const provider = document.getElementById('dubTranslationProviderSelect')?.value || 'auto';
   const consent = Boolean(document.getElementById('dubCloudConsentCheck')?.checked);
+  try {
+    localStorage.setItem('cn_dub_cloud_consent', consent ? '1' : '0');
+  } catch (_) {}
   populateDubAiModelSelect();
   renderDubAiStatusLine();
   if (providerNeedsCloud(provider) && !consent) {
-    toast('ℹ️ Bộ dịch này gửi văn bản lên dịch vụ đám mây. Hãy tích ô "Cho phép gửi văn bản phân đoạn lên đám mây" ở trên khi muốn dùng.', 'warn');
+    toast('ℹ️ Bộ dịch này gửi văn bản lên dịch vụ đám mây. Hãy tích ô "Cho phép sử dụng dịch vụ đám mây" ở trên khi muốn dùng.', 'warn');
   }
 }
 
@@ -1610,6 +1769,14 @@ function renderDubAiStatusLine() {
         lq && lq.hasKey
           ? `🔒 Dịch Offline trên máy bằng AI Local (${escapeHtml((lq.cachedModels[0] || {}).id || 'Qwen')}) — không gửi dữ liệu ra ngoài. Nhanh hơn: bật Cloud và chọn Gemini.`
           : '🔒 Dịch Offline trên máy (Argos, chất lượng cơ bản). Nên cài "AI dịch Local (Qwen)" trong trình cài công cụ để dịch tốt hơn.';
+      line.style.display = 'block';
+    } else if (provider === 'auto' && consent) {
+      const feat = ((aiConfigCache && aiConfigCache.features) || []).find((f) => f.id === 'translation') || {};
+      const p = ((aiConfigCache && aiConfigCache.providers) || []).find((x) => x.id === feat.providerId);
+      line.innerHTML =
+        p && p.hasKey
+          ? `☁️ Dịch đám mây đang <strong>BẬT</strong> (tự động dùng <strong>${escapeHtml(p.name)}</strong>). Bỏ chọn ô ở trên nếu muốn dịch ngoại tuyến.`
+          : '☁️ Dịch đám mây đang <strong>BẬT</strong> (tự động dùng AI nếu có API key, hoặc Google Translate). Bỏ chọn ô ở trên nếu muốn dịch ngoại tuyến.';
       line.style.display = 'block';
     } else {
       line.style.display = 'none';
@@ -1769,6 +1936,18 @@ function onSelectDubVideo() {
   if (val) onDubSourceChosen();
 }
 
+/** Làm sạch nhãn giọng đọc trên giao diện Lồng tiếng: ẩn tên model kỹ thuật nội bộ, chỉ giữ tên người đọc và giới tính/vùng miền */
+function formatCleanVoiceLabel(v) {
+  if (!v) return '';
+  let label = String(v.name || v.id || '')
+    .replace(/\s*—\s*VieNeu-TTS[^)]*$/i, '')
+    .replace(/^Neural\s+VITS\s+(?:VAIS-1000|25Hours|VIVOS\s*#\d+)\s*—\s*/i, '')
+    .replace(/^(?:Cloud\s+Neural|Local\s+OS|Sherpa\s+ONNX|Piper\s+VITS)\s*—\s*/i, '')
+    .trim();
+  if (!label) label = String(v.name || v.id || '');
+  return label;
+}
+
 function onChangeDubLanguage() {
   const lang = document.getElementById('dubTargetLangSelect')?.value || 'vi';
   const voiceSel = document.getElementById('dubVoiceSelect');
@@ -1785,10 +1964,13 @@ function onChangeDubLanguage() {
     voices.find((v) => v.isDefaultRecommended && v.installed !== false) || voices.find((v) => v.installed !== false) || voices[0];
   voiceSel.innerHTML = voices
     .map((v) => {
-      const recTag = v.isDefaultRecommended ? ' ★ [Giọng đề xuất mặc định]' : '';
+      const cleanName = formatCleanVoiceLabel(v);
+      const recTag = v.isDefaultRecommended ? ' ★ [Mặc định]' : '';
       const isSelected = v.id === defaultVoice.id ? 'selected' : '';
       const missing = v.installed === false ? ' ⚠️ [chưa cài]' : '';
-      return `<option value="${escapeHtml(v.id)}" ${isSelected}>${escapeHtml(v.name)}${v.gender ? ' — ' + escapeHtml(v.gender) : ''}${recTag}${missing}</option>`;
+      const hasGenderInName = cleanName.includes('Nam') || cleanName.includes('Nữ');
+      const genderSuffix = v.gender && !hasGenderInName ? ' — ' + escapeHtml(v.gender) : '';
+      return `<option value="${escapeHtml(v.id)}" ${isSelected}>${escapeHtml(cleanName)}${genderSuffix}${recTag}${missing}</option>`;
     })
     .join('');
 
@@ -1797,60 +1979,11 @@ function onChangeDubLanguage() {
 }
 
 function onVoiceSelectionChange() {
-  const voiceId = document.getElementById('dubVoiceSelect')?.value;
   const detailBox = document.getElementById('selectedVoiceDetailBox');
-  if (!detailBox) return;
-
-  if (!voiceId) {
+  if (detailBox) {
     detailBox.style.display = 'none';
-    return;
+    detailBox.innerHTML = '';
   }
-
-  const voice = (dubbingCatalog.voices || []).find((v) => v.id === voiceId);
-  if (!voice) {
-    detailBox.style.display = 'none';
-    return;
-  }
-
-  const isLocal = voice.processingMode?.toLowerCase().includes('local') || voice.engine === 'sherpa-piper' || voice.engine === 'vieneu';
-  const modeBadge = isLocal
-    ? `<span class="cap-pill verified" style="font-size:10.5px;">🔒 Xử lý 100% Local Offline trên máy</span>`
-    : `<span class="cap-pill conditional" style="font-size:10.5px;">☁️ Dịch vụ Đám mây (Cần bật xác nhận)</span>`;
-
-  const recBadge = voice.isDefaultRecommended
-    ? `<span class="cap-pill verified" style="font-size:10.5px;">★ Giọng đề xuất mặc định của hệ thống</span>`
-    : '';
-
-  detailBox.style.display = 'block';
-  detailBox.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-      <div style="font-weight:700;color:#0f172a;font-size:12.5px;">
-        🎙️ ${escapeHtml(voice.name)}
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        ${modeBadge}
-        ${recBadge}
-      </div>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:6px;font-size:11.5px;color:#475569;">
-      <div>📊 Chất lượng: <strong>${escapeHtml(voice.qualityLabel || voice.style || 'Chuẩn')}</strong></div>
-      <div>📦 Dung lượng mô hình: <strong>${voice.modelSizeMB ? voice.modelSizeMB + ' MB' : 'Tích hợp sẵn'}</strong></div>
-      <div>📜 Giấy phép: <strong>${escapeHtml(voice.license || 'Open Source')}</strong></div>
-      <div>⚙️ Yêu cầu phần cứng: <strong>${escapeHtml(voice.hardwareReq || 'CPU thông thường')}</strong></div>
-    </div>
-    ${
-      voice.installed === false
-        ? `<div style="margin-top:6px;color:#b45309;font-weight:600;">⚠️ Giọng này chưa sẵn sàng trên máy. <button type="button" class="btn-sm" onclick="openToolInstallerModal()">🧰 Mở trình cài công cụ</button></div>`
-        : ''
-    }
-    ${
-      voice.sampleText
-        ? `<div style="font-size:11px;color:#64748b;margin-top:4px;font-style:italic;">
-             📝 Câu mẫu: "${escapeHtml(voice.sampleText)}"
-           </div>`
-        : ''
-    }
-  `;
 }
 
 async function previewSelectedVoice() {
@@ -2070,6 +2203,12 @@ function applyExtractResult(data) {
   const badge = document.getElementById('dubSourceLangBadge');
   if (badge) badge.textContent = `Ngôn ngữ nguồn: ${currentDubSourceLang.toUpperCase()} • ${data.translationNote || ''}`;
   renderDubSegments();
+  if (typeof cloneSegmentsPreservingIdentity === 'function') {
+    subEdState.segments = cloneSegmentsPreservingIdentity(currentDubSegments);
+    renderSubEdSegmentsList();
+    renderSubEdTimeline();
+    renderSubEdCanvasFrame();
+  }
   if ((data.speakerCount || 1) > 1) toast(`🗣️ Phát hiện ${data.speakerCount} người nói — đã gợi ý giọng riêng cho từng người (có thể đổi).`);
   const v = data.validation || { errors: [] };
   if (v.errors && v.errors.length) toast(`⚠️ ${v.errors.length} lỗi dữ liệu dịch cần sửa trước khi lồng tiếng (xem khung theo dõi).`, 'warn');
@@ -2178,8 +2317,8 @@ function renderSpeakerVoiceMapping() {
           const cur = dubSpeakerVoiceMap[spk] || '';
           return `<label class="dub-speaker-item"><span><code>${escapeHtml(spk)}</code></span>
             <select class="folder-input" style="height:30px;" data-speaker="${escapeHtml(spk)}" onchange="dubSpeakerVoiceMap[this.dataset.speaker] = this.value">
-              <option value="">(giọng chính: ${escapeHtml((voices.find((v) => v.id === mainVoice) || {}).name || mainVoice || 'mặc định')})</option>
-              ${voices.map((v) => `<option value="${escapeHtml(v.id)}" ${v.id === cur ? 'selected' : ''}>${escapeHtml(v.name)}</option>`).join('')}
+              <option value="">(giọng chính: ${escapeHtml(formatCleanVoiceLabel(voices.find((v) => v.id === mainVoice)) || mainVoice || 'mặc định')})</option>
+              ${voices.map((v) => `<option value="${escapeHtml(v.id)}" ${v.id === cur ? 'selected' : ''}>${escapeHtml(formatCleanVoiceLabel(v))}</option>`).join('')}
             </select></label>`;
         })
         .join('')}
@@ -2347,8 +2486,31 @@ function renderDubbingStepsProgress(steps, activeStepIndex, currentMessage, isEr
     .join('');
 }
 
+let lastCompletedDubJob = null;
+
+function openSubtitleEditorForCompletedDub() {
+  const outPath = lastCompletedDubJob?.outputPath || lastCompletedDubJob?.outputVideoPath;
+  if (!outPath) {
+    toast('Chưa có video lồng tiếng hoàn tất để mở.', 'warn');
+    return;
+  }
+  openSubtitleEditorForFile(outPath);
+}
+
+function exportOrOpenCompletedDubVideo() {
+  const outPath = lastCompletedDubJob?.outputPath || lastCompletedDubJob?.outputVideoPath;
+  if (!outPath) {
+    toast('Chưa có video lồng tiếng hoàn tất.', 'warn');
+    return;
+  }
+  openFileInFinder(outPath);
+  toast(`📤 Đã mở thư mục chứa video lồng tiếng hoàn chỉnh: ${lastCompletedDubJob.outputFileName || ''}`);
+}
+
 function pollActiveDubbingJob(jobId) {
   if (dubbingPollTimer) clearInterval(dubbingPollTimer);
+  const doneBar = document.getElementById('dubCompletedActionsBar');
+  if (doneBar) doneBar.style.display = 'none';
   dubbingPollTimer = setInterval(async () => {
     try {
       const res = await fetch(`/api/dubbing/status?jobId=${encodeURIComponent(jobId)}`);
@@ -2365,9 +2527,17 @@ function pollActiveDubbingJob(jobId) {
 
       if (job.status === 'completed') {
         clearInterval(dubbingPollTimer);
+        lastCompletedDubJob = job;
         const cancelBtn = document.getElementById('dubCancelActiveBtn');
         if (cancelBtn) cancelBtn.style.display = 'none';
-        toast(`🎉 Lồng tiếng hoàn tất! File đã lưu: ${job.outputFileName || ''}`);
+        if (doneBar) {
+          doneBar.style.display = 'flex';
+          const sumEl = document.getElementById('dubCompletedSummaryText');
+          if (sumEl) sumEl.textContent = `✅ Hoàn tất lồng tiếng: ${job.outputFileName || ''} — Bấm "🎬 Phụ đề & Smart Blur" để chỉnh phụ đề & che chữ cũ bằng dữ liệu đã xử lý!`;
+        }
+        // Tự động mở danh sách bản đã lồng tiếng bên dưới để người dùng thấy ngay nút Phụ đề
+        dubJobsExpanded = true;
+        toast(`🎉 Lồng tiếng hoàn tất! Bạn có thể bấm "🎬 Phụ đề" để thiết kế phụ đề trên dữ liệu OCR & Timestamp có sẵn.`);
         loadDownloads();
         loadDubbingConfig(true);
       } else if (job.status === 'failed' || job.status === 'error') {
@@ -2464,7 +2634,10 @@ async function startDubbingProcess() {
         removeOriginalVoice: Boolean(document.getElementById('dubRemoveVoiceCheck')?.checked),
         sourceLang: currentDubSourceLang || '',
         ...trParams,
-        customSegments: currentDubSegments.length > 0 ? currentDubSegments : null
+        customSegments: currentDubSegments.length > 0 ? currentDubSegments : null,
+        burnSubtitles: Boolean(document.getElementById('dubApplySubBlurCheck')?.checked),
+        blurRegions: Boolean(document.getElementById('dubApplySubBlurCheck')?.checked) ? subEdState.blurRegions : [],
+        subtitleStyle: Boolean(document.getElementById('dubApplySubBlurCheck')?.checked) ? subEdState.style : null
       })
     });
     const data = await res.json();
@@ -2595,8 +2768,9 @@ function renderDubJobsList(jobs) {
           ${
             isDone && outPath
               ? `
-            <button class="btn-sm" data-path="${escapeHtml(outPath)}" data-name="${escapeHtml(outName)}" onclick="playDownloadedVideo(this.dataset.path, this.dataset.name)">▶ Xem thử bản lồng tiếng</button>
-            <button class="btn-sm" data-path="${escapeHtml(outPath)}" onclick="openFileInFinder(this.dataset.path)">📂 ${j.source === 'user' ? 'Mở thư mục đầu ra' : 'Mở thư mục Dubbed'}</button>
+            <button class="btn-sm" style="border-color:#c7d2fe;background:#eef2ff;color:#4338ca;font-weight:700;" data-path="${escapeHtml(outPath)}" onclick="openSubtitleEditorForFile(this.dataset.path)">🎬 Phụ đề & Smart Blur</button>
+            <button class="btn-sm" data-path="${escapeHtml(outPath)}" data-name="${escapeHtml(outName)}" onclick="playDownloadedVideo(this.dataset.path, this.dataset.name)">▶ Xem thử</button>
+            <button class="btn-sm" data-path="${escapeHtml(outPath)}" onclick="openFileInFinder(this.dataset.path)">📤 Xuất / Mở file</button>
           `
               : ''
           }
@@ -3507,6 +3681,13 @@ async function openExternalUrl(url) {
 
 document.addEventListener('DOMContentLoaded', () => {
   try {
+    const cloudChk = document.getElementById('dubCloudConsentCheck');
+    if (cloudChk) {
+      const savedCloud = localStorage.getItem('cn_dub_cloud_consent');
+      cloudChk.checked = savedCloud !== '0';
+    }
+  } catch (_) {}
+  try {
     onDubVolumeInput();
   } catch (_) {}
   loadAiConfig(true);
@@ -3627,7 +3808,7 @@ async function resumeDubbingJobUi(jobId) {
 }
 
 
-/* ==================== TAB: TINH CHỈNH OCR PHỤ ĐỀ ==================== */
+/* ==================== TAB: SUBTITLE EDITOR + SMART BLUR + OCR ==================== */
 const OCR_PARAM_UI = [
   { key: 'band_top', label: 'Vùng đọc phụ đề — từ', unit: '% chiều cao', min: 0, max: 95, step: 1, pct: true, help: 'Mép trên của vùng tìm phụ đề (0% = đỉnh khung hình). Phụ đề nằm cao hơn thường lệ thì giảm số này.' },
   { key: 'band_bottom', label: 'Vùng đọc phụ đề — đến', unit: '% chiều cao', min: 5, max: 100, step: 1, pct: true, help: 'Mép dưới của vùng tìm phụ đề (100% = đáy khung hình).' },
@@ -3641,32 +3822,2213 @@ let ocrSettings = null;
 let ocrDefaults = null;
 let ocrLastPreview = null;
 
+const DEFAULT_SUBED_STYLE = {
+  fontFamily: 'Arial',
+  fontSize: 44,
+  bold: true,
+  italic: false,
+  textColor: '#FFFFFF',
+  outlineEnabled: true,
+  outlineColor: '#000000',
+  outlineWidth: 3.0,
+  shadowEnabled: true,
+  shadowColor: '#000000',
+  shadowOpacity: 0.65,
+  shadowDistance: 2.0,
+  shadowBlur: 2.0,
+  bgEnabled: false,
+  bgColor: '#000000',
+  bgOpacity: 0.55,
+  bgPadding: 10,
+  position: 'bottom',
+  alignment: 'center',
+  marginH: 36,
+  posX: 50,
+  posY: 88,
+  customX: 0.5,
+  customY: 0.88,
+  lineSpacing: 6,
+  maxCharsPerLine: 42,
+  maxWidthPct: 86,
+  autoWrap: true,
+  textField: 'translatedText'
+};
+
+let subEdState = {
+  videoPath: '',
+  sourceVideoPath: '',
+  isDubbed: false,
+  eligibleVideos: [],
+  videoInfo: { width: 1280, height: 720, duration: 0, fps: 25, hasAudio: true },
+  blurRegions: [],
+  selectedBlurId: null,
+  showBlurPreview: true,
+  segments: [],
+  selectedSegIdx: -1,
+  style: { ...DEFAULT_SUBED_STYLE },
+  fonts: [],
+  drawMode: false,
+  subView: 'studio', // 'studio' | 'ocr_settings'
+  cacheInfo: null,
+  fileState: null,
+  dragState: null,
+  activeExportJobId: null,
+  exportPollTimer: null,
+  saveContextTimer: null,
+  lastExportOutputPath: '',
+  canvasBound: false,
+  offscreenCanvas: null
+};
+
 function fmtOcrTime(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+function fmtSubEdTime(sec) {
+  const n = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(n / 60);
+  const s = (n % 60).toFixed(1).padStart(4, '0');
+  return `${String(m).padStart(2, '0')}:${s}`;
+}
 function ocrVideoPathValue() {
   return (document.getElementById('ocrVideoPath')?.value || '').trim() || document.getElementById('ocrVideoSelect')?.value || '';
 }
-async function loadOcrTab() {
+
+function cloneSegmentsPreservingIdentity(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((seg, i) => ({
+    ...seg,
+    id: seg.id !== undefined && seg.id !== null ? seg.id : seg.index !== undefined ? seg.index : i + 1,
+    index: seg.index !== undefined && seg.index !== null ? Number(seg.index) : i + 1,
+    speakerId: seg.speakerId || 'speaker_1',
+    startSec: Number(Number(seg.startSec || 0).toFixed(3)),
+    endSec: Number(Math.max(Number(seg.startSec || 0) + 0.1, Number(seg.endSec || 0)).toFixed(3)),
+    sourceText: String(seg.sourceText || ''),
+    translatedText: String(seg.translatedText || '')
+  }));
+}
+
+/**
+ * Mục 6: Chuyển đổi giữa chế độ Studio Phụ đề & Smart Blur và khu vực Cài đặt Vùng đọc OCR riêng biệt (2 cột cố định preview).
+ */
+function switchSubEdSubView(mode = 'studio') {
+  subEdState.subView = mode === 'ocr_settings' ? 'ocr_settings' : 'studio';
+  const studioEl = document.getElementById('subEdStudioContainer');
+  const ocrEl = document.getElementById('subEdOcrSettingsContainer');
+  const btnStudio = document.getElementById('subEdViewStudioBtn');
+  const btnOcr = document.getElementById('subEdViewOcrBtn');
+  if (studioEl) studioEl.style.display = subEdState.subView === 'studio' ? 'grid' : 'none';
+  if (ocrEl) ocrEl.style.display = subEdState.subView === 'ocr_settings' ? 'grid' : 'none';
+  if (btnStudio && btnStudio.classList) btnStudio.classList.toggle('active', subEdState.subView === 'studio');
+  if (btnOcr && btnOcr.classList) btnOcr.classList.toggle('active', subEdState.subView === 'ocr_settings');
+  if (subEdState.subView === 'studio') {
+    renderSubEdCanvasFrame();
+  } else {
+    renderOcrParams();
+    drawOcrOverlay();
+  }
+}
+
+/**
+ * Mục 2: Trong tab Phụ đề & Smart Blur, CHỈ hiển thị:
+ * 1. Video đã hoàn thành quá trình lồng tiếng.
+ * 2. Video người dùng chủ động tải riêng từ tệp lên.
+ */
+function populateEligibleEditorVideoSelect(eligibleList = null, preselectPath = '') {
   const sel = document.getElementById('ocrVideoSelect');
-  if (sel) {
-    const prev = sel.value || document.getElementById('dubVideoSelect')?.value || '';
-    const vids = (allSavedFilesCache || []).filter((f) => !/[\\/]Dubbed[\\/]|_Dubbed_/i.test(f.filePath));
-    sel.innerHTML = `<option value="">— Chọn video đã tải —</option>` + vids.map((f) => `<option value="${escapeHtml(f.filePath)}">${escapeHtml((f.platform ? f.platform + ' • ' : '') + (f.fileName || f.filePath.split(/[\\/]/).pop()))}</option>`).join('');
-    if (prev && vids.some((f) => f.filePath === prev)) sel.value = prev;
+  if (!sel) return;
+  if (Array.isArray(eligibleList)) {
+    subEdState.eligibleVideos = eligibleList;
+  }
+  const list = subEdState.eligibleVideos || [];
+  const targetVal = preselectPath || sel.value || subEdState.videoPath || '';
+
+  const opts = ['<option value="">— Chọn video đã lồng tiếng hoặc tệp tải riêng —</option>'];
+  for (const item of list) {
+    const isSel = item.videoPath === targetVal ? 'selected' : '';
+    const tag = item.origin === 'dubbed' ? '🎙️ [Đã lồng tiếng]' : '📂 [Tệp tải riêng]';
+    const cacheTag = item.hasCachedSegments && item.hasCachedOcr ? ' • ⚡ Đủ Cache OCR & Phụ đề' : item.hasCachedOcr ? ' • ⚡ Có Cache OCR' : '';
+    const sizeText = item.fileSize ? ` (${fmtSizeMB(item.fileSize)} MB)` : '';
+    opts.push(
+      `<option value="${escapeHtml(item.videoPath)}" ${isSel}>${tag} ${escapeHtml(item.fileName)}${sizeText}${cacheTag}</option>`
+    );
+  }
+  sel.innerHTML = opts.join('');
+  if (targetVal && list.some((x) => x.videoPath === targetVal)) {
+    sel.value = targetVal;
+  }
+}
+
+function scheduleSaveSubEdContext() {
+  if (!subEdState.videoPath) return;
+  if (subEdState.saveContextTimer) clearTimeout(subEdState.saveContextTimer);
+  subEdState.saveContextTimer = setTimeout(async () => {
+    try {
+      await fetch('/api/editor/save-context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoPath: subEdState.videoPath,
+          sourceVideoPath: subEdState.sourceVideoPath || subEdState.videoPath,
+          blurRegions: subEdState.blurRegions,
+          segments: subEdState.segments,
+          subtitleStyle: subEdState.style
+        })
+      });
+    } catch (_) {}
+  }, 350);
+}
+
+async function loadOcrTab() {
+  bindSubEdEventsOnce();
+
+  try {
+    const [ocrRes, edRes] = await Promise.allSettled([fetch('/api/ocr/settings'), fetch('/api/editor/config')]);
+    if (ocrRes.status === 'fulfilled') {
+      const d = await ocrRes.value.json();
+      if (d && d.settings) {
+        ocrSettings = d.settings;
+        ocrDefaults = d.defaults;
+      }
+    }
+    if (edRes.status === 'fulfilled') {
+      const ed = await edRes.value.json();
+      if (ed && ed.success) {
+        if (Array.isArray(ed.fonts) && ed.fonts.length > 0) {
+          subEdState.fonts = ed.fonts;
+          const fontSel = document.getElementById('subStyleFont');
+          if (fontSel) {
+            const curFont = subEdState.style.fontFamily || 'Arial';
+            fontSel.innerHTML = ed.fonts
+              .map((f) => `<option value="${escapeHtml(f.family)}" ${f.family === curFont ? 'selected' : ''}>${escapeHtml(f.label)}</option>`)
+              .join('');
+          }
+        }
+        if (Array.isArray(ed.eligibleVideos)) {
+          populateEligibleEditorVideoSelect(ed.eligibleVideos, subEdState.videoPath);
+        }
+      }
+    }
+  } catch (_) {}
+
+  renderOcrParams();
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+
+  let chosenPath = ocrVideoPathValue();
+  // Nếu chưa chọn video nào nhưng có video đã hoàn thành lồng tiếng mới nhất thì chọn sẵn
+  if (!chosenPath && subEdState.eligibleVideos.length > 0) {
+    const latestDubbed = subEdState.eligibleVideos.find((x) => x.origin === 'dubbed') || subEdState.eligibleVideos[0];
+    if (latestDubbed) {
+      const sel = document.getElementById('ocrVideoSelect');
+      if (sel) sel.value = latestDubbed.videoPath;
+      chosenPath = latestDubbed.videoPath;
+    }
+  }
+
+  if (chosenPath && chosenPath !== subEdState.videoPath) {
+    await onOcrVideoChange(false);
+  } else {
+    renderSubEdBlurList();
+    renderSubEdSegmentsList();
+    renderSubEdTimeline();
+    renderSubEdCanvasFrame();
+  }
+}
+
+function renderSubEdCacheBanner(ctx) {
+  const banner = document.getElementById('subEdCacheStatusBanner');
+  const translateOnlyBtn = document.getElementById('subEdTranslateOnlyBtn');
+  const inPlaceCheck = document.getElementById('subEdExportInPlaceCheck');
+  if (inPlaceCheck && ctx) {
+    inPlaceCheck.checked = Boolean(ctx.isDubbed);
+  }
+  if (translateOnlyBtn) {
+    translateOnlyBtn.style.display = ctx?.cacheInfo?.needsTranslationOnly ? 'inline-flex' : 'none';
+  }
+  if (!banner) return;
+  if (!ctx || !ctx.cacheInfo) {
+    banner.style.display = 'none';
+    return;
+  }
+
+  const ci = ctx.cacheInfo;
+  const fsState = ctx.fileState || {};
+  const parts = [];
+
+  if (ci.fromCache) {
+    const segLabel =
+      ci.segmentsSource === 'dubbing_metadata' || ci.segmentsSource === 'dubbing_job'
+        ? `<strong>${subEdState.segments.length} câu phụ đề & timestamp đã dịch</strong> từ bản Lồng tiếng`
+        : ci.segmentsSource === 'project_cache'
+        ? `<strong>${subEdState.segments.length} câu phụ đề</strong> từ bộ nhớ dự án`
+        : subEdState.segments.length > 0
+        ? `<strong>${subEdState.segments.length} câu phụ đề</strong> từ Cache`
+        : '';
+    const ocrLabel =
+      subEdState.blurRegions.length > 0
+        ? `<strong>${subEdState.blurRegions.filter((r) => r.enabled).length}/${subEdState.blurRegions.length} vùng Smart Blur</strong> từ Cache OCR`
+        : '';
+    const joined = [segLabel, ocrLabel].filter(Boolean).join(' + ');
+    if (joined) {
+      parts.push(`<div>⚡ <strong>Đã tái sử dụng dữ liệu cũ (0 giây chờ):</strong> Nạp tự động ${joined}. Không cần chạy lại OCR hay dịch thuật.</div>`);
+    }
+  } else {
+    parts.push(`<div>ℹ️ <strong>Tệp video mới:</strong> Bấm <strong>"🔍 Quét OCR Tự động"</strong> để lấy vùng che phụ đề cũ và <strong>"📝 Trích xuất & Dịch Phụ đề"</strong> để tạo phụ đề mới.</div>`);
+  }
+
+  if (ci.needsTranslationOnly) {
+    parts.push(
+      `<div style="margin-top:4px;color:#0369a1;">💡 Video đã có sẵn <strong>Cache OCR (${subEdState.segments.length} câu gốc & vùng Blur)</strong> nhưng chưa dịch sang tiếng Việt. Bấm <strong>"🌐 Dịch từ Cache OCR"</strong> ở bảng phụ đề bên dưới để dịch ngay mà không cần OCR lại!</div>`
+    );
+  }
+
+  if (fsState.resumableDubJobId || fsState.resumableExtractTaskId || fsState.hasIncompletePartFiles) {
+    parts.push(
+      `<div style="margin-top:4px;color:#b45309;">⚠️ Phát hiện tiến trình/file trung gian chưa hoàn thành trước đó — hệ thống đã giữ lại phần dữ liệu hợp lệ để tiếp tục hoặc tái sinh an toàn.</div>`
+    );
+  }
+
+  if (Array.isArray(ci.warnings) && ci.warnings.length > 0) {
+    for (const w of ci.warnings) {
+      parts.push(`<div style="margin-top:3px;color:#b45309;">⚠️ ${escapeHtml(w)}</div>`);
+    }
+  }
+
+  banner.style.display = 'flex';
+  banner.innerHTML = `<div style="flex:1;min-width:260px;">${parts.join('')}</div>`;
+}
+
+async function onOcrVideoChange(isUserUpload = false) {
+  ocrLastPreview = null;
+  const wrap = document.getElementById('ocrPreviewWrap');
+  if (wrap) wrap.style.display = 'none';
+  const emptyHint = document.getElementById('ocrPreviewEmptyHint');
+  if (emptyHint) emptyHint.style.display = '';
+
+  const sel = document.getElementById('ocrVideoSelect');
+  const inp = document.getElementById('ocrVideoPath');
+  let videoPath = '';
+  if (isUserUpload && inp && inp.value.trim()) {
+    videoPath = inp.value.trim();
+  } else if (sel && sel.value) {
+    videoPath = sel.value;
+    if (inp) inp.value = '';
+  } else if (inp && inp.value.trim()) {
+    videoPath = inp.value.trim();
+  }
+
+  subEdState.videoPath = videoPath;
+  const emptyOverlay = document.getElementById('subEdEmptyOverlay');
+  const videoEl = document.getElementById('subEdVideo');
+  const metaBadge = document.getElementById('subEdVideoMetaBadge');
+
+  if (!videoPath) {
+    if (emptyOverlay) emptyOverlay.style.display = 'flex';
+    if (videoEl) videoEl.removeAttribute('src');
+    if (metaBadge) metaBadge.textContent = 'Chưa chọn video';
+    renderSubEdCacheBanner(null);
+    renderSubEdCanvasFrame();
+    return;
+  }
+
+  if (emptyOverlay) emptyOverlay.style.display = 'none';
+  if (videoEl) {
+    const playUrl = `/api/play-local?path=${encodeURIComponent(videoPath)}`;
+    if (videoEl.getAttribute('src') !== playUrl) {
+      videoEl.src = playUrl;
+      videoEl.load?.();
+    }
+  }
+
+  try {
+    const res = await fetch('/api/editor/load-context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoPath, registerAsUploaded: Boolean(isUserUpload) })
+    });
+    const ctx = await res.json();
+    if (ctx && ctx.success) {
+      subEdState.videoPath = ctx.videoPath || videoPath;
+      subEdState.sourceVideoPath = ctx.sourceVideoPath || videoPath;
+      subEdState.isDubbed = Boolean(ctx.isDubbed);
+      subEdState.cacheInfo = ctx.cacheInfo || null;
+      subEdState.fileState = ctx.fileState || null;
+      if (Array.isArray(ctx.eligibleVideos)) {
+        populateEligibleEditorVideoSelect(ctx.eligibleVideos, subEdState.videoPath);
+      }
+      if (ctx.video) {
+        subEdState.videoInfo = ctx.video;
+        const w = ctx.video.width || 1280;
+        const h = ctx.video.height || 720;
+        const dur = Number(ctx.video.duration || 0);
+        const fps = Number(ctx.video.fps || 25);
+        if (metaBadge) {
+          metaBadge.textContent = `${ctx.isDubbed ? '🎙️ Đã lồng tiếng • ' : '📂 Tệp riêng • '}${w}×${h} • ${fps} FPS • ${fmtSubEdTime(dur)}`;
+        }
+        const scrubber = document.getElementById('subEdScrubber');
+        if (scrubber) scrubber.max = String(Math.max(0.1, dur));
+        const ocrRange = document.getElementById('ocrTimeRange');
+        if (ocrRange) ocrRange.max = String(Math.max(1, Math.floor(dur)));
+      }
+      subEdState.segments = cloneSegmentsPreservingIdentity(ctx.segments || []);
+      subEdState.blurRegions = Array.isArray(ctx.blurRegions) ? ctx.blurRegions : [];
+      subEdState.selectedBlurId = subEdState.blurRegions[0]?.id || null;
+      if (ctx.subtitleStyle) {
+        subEdState.style = { ...DEFAULT_SUBED_STYLE, ...ctx.subtitleStyle };
+        syncStyleInputsFromState();
+      }
+      const ocrStatusEl = document.getElementById('subEdOcrCacheStatus');
+      if (ocrStatusEl) {
+        if (subEdState.blurRegions.length > 0 && ctx.cacheInfo?.hasCachedOcr) {
+          ocrStatusEl.style.display = 'block';
+          const enCount = subEdState.blurRegions.filter((r) => r.enabled).length;
+          ocrStatusEl.innerHTML = `⚡ <strong>Đã nạp từ Cache OCR:</strong> Có sẵn <strong>${subEdState.blurRegions.length}</strong> vùng chữ (${enCount} vùng phụ đề đang bật) — không cần quét lại OCR.`;
+        } else {
+          ocrStatusEl.style.display = 'none';
+        }
+      }
+      if (ctx.fileState?.completedExportPath) {
+        subEdState.lastExportOutputPath = ctx.fileState.completedExportPath;
+        const doneActions = document.getElementById('subEdExportDoneActions');
+        if (doneActions) doneActions.style.display = 'flex';
+      }
+      renderSubEdCacheBanner(ctx);
+    }
+  } catch (_) {}
+
+  renderSubEdBlurList();
+  renderSubEdSegmentsList();
+  renderSubEdTimeline();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+}
+
+/**
+ * Mục 9.4: Video đã có OCR (sourceText + bounding box) nhưng chưa có phụ đề mới (translatedText) -> Dịch trực tiếp mà không OCR lại!
+ */
+async function translateCachedOcrSegmentsInEditor() {
+  if (subEdState.segments.length === 0) {
+    toast('Chưa có câu phụ đề gốc nào từ OCR để dịch.', 'warn');
+    return;
+  }
+  const btn = document.getElementById('subEdTranslateOnlyBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang dịch từ Cache OCR...';
   }
   try {
-    const d = await (await fetch('/api/ocr/settings')).json();
-    ocrSettings = d.settings;
-    ocrDefaults = d.defaults;
-  } catch (_) {}
-  renderOcrParams();
+    const targetLang = document.getElementById('dubTargetLangSelect')?.value || 'vi';
+    const subLang = document.getElementById('ocrSubLangSelect')?.value || 'zh';
+    const trParams = typeof getDubbingTranslationParams === 'function' ? getDubbingTranslationParams() : { cloudConsent: true, translationProvider: 'auto', translationStyle: 'natural' };
+    const res = await fetch('/api/dubbing/retranslate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        segments: subEdState.segments,
+        sourceLang: subLang,
+        targetLang,
+        ...trParams
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Không thể dịch phụ đề');
+    subEdState.segments = cloneSegmentsPreservingIdentity(data.segments || subEdState.segments);
+    if (subEdState.cacheInfo) subEdState.cacheInfo.needsTranslationOnly = false;
+    if (btn) btn.style.display = 'none';
+    renderSubEdSegmentsList();
+    renderSubEdTimeline();
+    updateSubStyleLiveSampleBox();
+    renderSubEdCanvasFrame();
+    scheduleSaveSubEdContext();
+    toast(`✅ Đã dịch ${subEdState.segments.length} câu phụ đề trực tiếp từ Cache OCR (không cần quét lại OCR)!`);
+  } catch (e) {
+    toast('Lỗi dịch phụ đề từ Cache OCR: ' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🌐 Dịch từ Cache OCR (Không quét lại)';
+    }
+  }
 }
-function onOcrVideoChange() {
-  ocrLastPreview = null;
-  document.getElementById('ocrPreviewWrap').style.display = 'none';
+
+async function pickSubEdExternalVideo() {
+  try {
+    const res = await fetch('/api/pick-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promptText: 'Chọn tệp video riêng cần xử lý Phụ đề & Smart Blur' })
+    });
+    const data = await res.json();
+    if (data.success && data.path) {
+      const inp = document.getElementById('ocrVideoPath');
+      if (inp) inp.value = data.path;
+      await onOcrVideoChange(true);
+      toast('📂 Đã nạp tệp video tải riêng vào Studio Phụ đề & Smart Blur!');
+    }
+  } catch (e) {
+    toast('Lỗi mở hộp thoại chọn file: ' + e.message, 'error');
+  }
 }
+
+function openSubtitleEditorForFile(filePath) {
+  if (!filePath) return;
+  subEdState.videoPath = '';
+  switchWorkspaceTab('ocr');
+  const sel = document.getElementById('ocrVideoSelect');
+  const inp = document.getElementById('ocrVideoPath');
+  if (inp) inp.value = filePath;
+  if (sel) sel.value = filePath;
+  onOcrVideoChange(false);
+}
+
+function openSubtitleEditorFromDubbing() {
+  const outPath = lastCompletedDubJob?.outputPath || lastCompletedDubJob?.outputVideoPath;
+  if (outPath) {
+    openSubtitleEditorForFile(outPath);
+    return;
+  }
+  const dubSrc = getDubVideoSource();
+  switchWorkspaceTab('ocr');
+  if (dubSrc.videoPath) {
+    const inp = document.getElementById('ocrVideoPath');
+    if (inp) inp.value = dubSrc.videoPath;
+    onOcrVideoChange(true);
+  }
+}
+
+function syncSubtitleEditorWithDubbing() {
+  if (currentDubSegments && currentDubSegments.length > 0) {
+    subEdState.segments = cloneSegmentsPreservingIdentity(currentDubSegments);
+    renderSubEdSegmentsList();
+    renderSubEdTimeline();
+    updateSubStyleLiveSampleBox();
+    renderSubEdCanvasFrame();
+    scheduleSaveSubEdContext();
+    toast(`🔄 Đã đồng bộ ${subEdState.segments.length} câu phụ đề (giữ nguyên ID & mốc thời gian) từ tab Lồng tiếng!`);
+  }
+}
+
+async function extractSubtitlesForEditor() {
+  const videoPath = ocrVideoPathValue();
+  if (!videoPath) {
+    toast('Vui lòng chọn video ở bước 1 trước!', 'warn');
+    return;
+  }
+  // Nếu video đã có sẵn Cache OCR nhưng chưa có bản dịch -> chỉ chạy bước dịch, tuyệt đối không OCR lại!
+  if (subEdState.cacheInfo?.needsTranslationOnly && subEdState.segments.length > 0) {
+    return translateCachedOcrSegmentsInEditor();
+  }
+  const subLang = document.getElementById('ocrSubLangSelect')?.value || 'zh';
+  const targetLang = document.getElementById('dubTargetLangSelect')?.value || 'vi';
+  const trParams = typeof getDubbingTranslationParams === 'function' ? getDubbingTranslationParams() : { cloudConsent: true, translationProvider: 'auto', translationStyle: 'natural' };
+
+  try {
+    toast('📝 Đang trích xuất phụ đề & dịch tự động cho video...');
+    const res = await fetch('/api/dubbing/extract-task/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath: subEdState.sourceVideoPath || videoPath,
+        source: 'user',
+        targetLang,
+        inputLang: subLang,
+        transcriptSource: 'auto',
+        autoDiarize: false,
+        ...trParams
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Không thể trích xuất phụ đề');
+    const finalTask = await followExtractTask(data.task);
+    if (finalTask && finalTask.status === 'completed' && finalTask.result?.segments) {
+      subEdState.segments = cloneSegmentsPreservingIdentity(finalTask.result.segments);
+      if (Array.isArray(finalTask.result.ocrRegions) && finalTask.result.ocrRegions.length > 0 && subEdState.blurRegions.length === 0) {
+        subEdState.blurRegions = finalTask.result.ocrRegions;
+        subEdState.selectedBlurId = subEdState.blurRegions[0]?.id || null;
+      }
+      renderSubEdBlurList();
+      renderSubEdSegmentsList();
+      renderSubEdTimeline();
+      updateSubStyleLiveSampleBox();
+      renderSubEdCanvasFrame();
+      scheduleSaveSubEdContext();
+      toast(`✅ Đã nạp ${subEdState.segments.length} câu phụ đề vào trình thiết kế!`);
+    }
+  } catch (e) {
+    toast('Lỗi trích xuất phụ đề: ' + e.message, 'error');
+  }
+}
+
+/* ---------- SMART BLUR (A1..A8, A10) ---------- */
+async function runSubEdOcrDetect(forceRefresh = false) {
+  const videoPath = ocrVideoPathValue();
+  if (!videoPath) {
+    toast('Vui lòng chọn video ở bước 1 trước khi quét OCR!', 'warn');
+    return;
+  }
+  const btn = document.getElementById('subEdAutoOcrBtn');
+  const statusEl = document.getElementById('subEdOcrCacheStatus');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang quét OCR phát hiện vùng chữ...';
+  }
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.textContent = '🔍 Đang lấy mẫu khung hình và gom cụm bounding box phụ đề cũ...';
+  }
+
+  try {
+    const subLang = document.getElementById('ocrSubLangSelect')?.value || 'zh';
+    const res = await fetch('/api/editor/ocr-detect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath,
+        subLang,
+        fps: ocrSettings?.fps || 2.0,
+        paddingPct: 0.018,
+        forceRefresh: Boolean(forceRefresh)
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Lỗi quét OCR');
+
+    // Giữ lại các vùng thủ công của người dùng, cập nhật các vùng OCR đề xuất
+    const manualRegions = subEdState.blurRegions.filter((r) => r.source === 'manual');
+    const detectedRegions = (data.regions || []).map((r) => ({
+      ...r,
+      enabled: r.enabled !== false
+    }));
+    subEdState.blurRegions = [...manualRegions, ...detectedRegions];
+    if (subEdState.blurRegions.length > 0 && !subEdState.selectedBlurId) {
+      subEdState.selectedBlurId = subEdState.blurRegions[0].id;
+    }
+
+    if (statusEl) {
+      const enabledCount = detectedRegions.filter((r) => r.enabled).length;
+      const staticCount = detectedRegions.filter((r) => !r.enabled).length;
+      statusEl.innerHTML =
+        `${data.cached ? '⚡ <strong>Đã lấy từ Cache OCR</strong>' : '✅ <strong>Quét OCR hoàn tất</strong>'}: ` +
+        `Phát hiện <strong>${detectedRegions.length}</strong> vùng chữ (${enabledCount} vùng phụ đề lặp lại đã bật sẵn` +
+        `${staticCount > 0 ? `, ${staticCount} vùng watermark/chữ tĩnh đang tắt để tránh làm mờ nhầm` : ''}).`;
+    }
+
+    renderSubEdBlurList();
+    renderSubEdBlurInspector();
+    renderSubEdTimeline();
+    renderSubEdCanvasFrame();
+    toast(`✅ Phát hiện ${detectedRegions.length} vùng chữ bằng OCR!`);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = '❌ Lỗi quét OCR: ' + e.message;
+    toast('Lỗi quét OCR: ' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 Quét OCR Tự động (A1/A2)';
+    }
+  }
+}
+
+function updateSubEdBlurPreviewBtnUi() {
+  const isVisible = subEdState.showBlurPreview !== false;
+  const checkEl = document.getElementById('subEdToggleBlurCheck');
+  if (checkEl) checkEl.checked = isVisible;
+  const btnEl = document.getElementById('subEdToggleBlurEffectBtn');
+  if (btnEl) {
+    btnEl.textContent = isVisible ? '👁️ Đang hiện Blur' : '🙈 Đang tắt Blur (Xem ảnh gốc)';
+    btnEl.style.background = isVisible ? '#eff6ff' : '#fef3c7';
+    btnEl.style.borderColor = isVisible ? '#93c5fd' : '#f59e0b';
+    btnEl.style.color = isVisible ? '#1d4ed8' : '#b45309';
+  }
+}
+
+function setSubEdBlurPreviewVisible(visible) {
+  subEdState.showBlurPreview = Boolean(visible);
+  updateSubEdBlurPreviewBtnUi();
+  renderSubEdCanvasFrame();
+}
+
+function toggleSubEdBlurPreviewEffect() {
+  setSubEdBlurPreviewVisible(subEdState.showBlurPreview === false);
+}
+
+function toggleSubEdDrawMode() {
+  subEdState.drawMode = !subEdState.drawMode;
+  const btn = document.getElementById('subEdDrawModeBtn');
+  const canvas = document.getElementById('subEdCanvas');
+  if (btn) {
+    btn.style.background = subEdState.drawMode ? '#fef3c7' : '';
+    btn.style.borderColor = subEdState.drawMode ? '#f59e0b' : '';
+    btn.style.color = subEdState.drawMode ? '#b45309' : '';
+    btn.textContent = subEdState.drawMode ? '✋ Đang bật Kéo chuột tạo vùng (Bấm để tắt)' : '✏️ Kéo chuột tạo vùng (A3)';
+  }
+  if (canvas) {
+    canvas.classList.toggle('draw-mode', subEdState.drawMode);
+  }
+  if (subEdState.drawMode) {
+    toast('✏️ Hãy giữ và kéo chuột trực tiếp trên khung hình video bên trái để tạo vùng làm mờ mới.');
+  }
+}
+
+function addManualBlurRegion(customRect = null) {
+  const dur = Math.max(1, Number(subEdState.videoInfo?.duration || 60));
+  const idx = subEdState.blurRegions.length + 1;
+  const newRegion = {
+    id: `blur_manual_${Date.now()}_${idx}`,
+    label: `Vùng làm mờ #${idx}`,
+    source: 'manual',
+    category: 'manual',
+    enabled: true,
+    effect: 'gaussian',
+    strength: 38,
+    intensity: 38,
+    feather: 12,
+    x: customRect ? customRect.x : 0.12,
+    y: customRect ? customRect.y : 0.80,
+    w: customRect ? customRect.w : 0.76,
+    h: customRect ? customRect.h : 0.12,
+    startSec: 0,
+    endSec: Number(dur.toFixed(2)),
+    trackMoving: false,
+    keyframes: []
+  };
+  subEdState.blurRegions.push(newRegion);
+  subEdState.selectedBlurId = newRegion.id;
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+  return newRegion;
+}
+
+function setAllBlurRegionsEnabled(enabled) {
+  for (const r of subEdState.blurRegions) {
+    r.enabled = Boolean(enabled);
+  }
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+function clearAllBlurRegions() {
+  subEdState.blurRegions = [];
+  subEdState.selectedBlurId = null;
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+function selectBlurRegion(id) {
+  subEdState.selectedBlurId = id;
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+function toggleBlurRegion(id, enabled) {
+  const r = subEdState.blurRegions.find((x) => x.id === id);
+  if (!r) return;
+  r.enabled = Boolean(enabled);
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+function getSelectedBlurRegion() {
+  return subEdState.blurRegions.find((r) => r.id === subEdState.selectedBlurId) || null;
+}
+
+function renderSubEdBlurList() {
+  const listEl = document.getElementById('subEdBlurRegionsList');
+  if (!listEl) return;
+
+  if (subEdState.blurRegions.length === 0) {
+    listEl.innerHTML = `<div class="empty-hint" style="padding:10px;font-size:12px;">Chưa có vùng làm mờ nào. Bấm "🔍 Quét OCR Tự động" hoặc "✏️ Kéo chuột tạo vùng" trên khung hình.</div>`;
+    renderSubEdBlurInspector();
+    return;
+  }
+
+  listEl.innerHTML = subEdState.blurRegions
+    .map((r) => {
+      const isSel = r.id === subEdState.selectedBlurId;
+      const effectTag = r.effect === 'mosaic' ? 'Mosaic' : 'Gaussian';
+      const featherVal = r.feather !== undefined ? Number(r.feather) : 12;
+      const trackTag = r.trackMoving ? ' • 🎯 Tracking' : '';
+      return `
+        <div class="subed-blur-item ${isSel ? 'selected' : ''}" onclick="selectBlurRegion('${escapeHtml(r.id)}')">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <input type="checkbox" ${r.enabled ? 'checked' : ''} onclick="event.stopPropagation(); toggleBlurRegion('${escapeHtml(r.id)}', this.checked)" />
+            <div style="min-width:0;">
+              <div style="font-weight:700;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                ${escapeHtml(r.label || r.id)}
+              </div>
+              <div style="font-size:11px;color:#64748b;">
+                ${effectTag} (${r.strength ?? r.intensity ?? 38} • Mềm viền ${featherVal}) • ${Number(r.startSec || 0).toFixed(1)}s → ${Number(r.endSec || 0).toFixed(1)}s${trackTag}
+              </div>
+            </div>
+          </div>
+          <span class="badge" style="font-size:10px;">${Math.round(r.w * 100)}×${Math.round(r.h * 100)}%</span>
+        </div>
+      `;
+    })
+    .join('');
+
+  renderSubEdBlurInspector();
+}
+
+function renderSubEdBlurInspector() {
+  const box = document.getElementById('subEdBlurInspector');
+  if (!box) return;
+  const r = getSelectedBlurRegion();
+  if (!r) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(v);
+  };
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(v);
+  };
+  const curStrength = r.strength ?? r.intensity ?? 38;
+  const curFeather = r.feather !== undefined ? Number(r.feather) : 12;
+  setTxt('subEdBlurInspectorTitle', `Tùy chỉnh: ${r.label || r.id}`);
+  setVal('subEdBlurEffect', r.effect || 'gaussian');
+  setVal('subEdBlurStrength', curStrength);
+  setTxt('subEdBlurStrengthVal', curStrength);
+  setVal('subEdBlurFeather', curFeather);
+  setTxt('subEdBlurFeatherVal', curFeather);
+  setVal('subEdBlurStart', Number(r.startSec || 0).toFixed(2));
+  setVal('subEdBlurEnd', Number(r.endSec || 0).toFixed(2));
+  setVal('subEdBlurX', (Number(r.x || 0) * 100).toFixed(1));
+  setVal('subEdBlurY', (Number(r.y || 0) * 100).toFixed(1));
+  setVal('subEdBlurW', (Number(r.w || 0.2) * 100).toFixed(1));
+  setVal('subEdBlurH', (Number(r.h || 0.1) * 100).toFixed(1));
+  const trackCheck = document.getElementById('subEdBlurTrackCheck');
+  if (trackCheck) trackCheck.checked = Boolean(r.trackMoving);
+  const trackStatus = document.getElementById('subEdTrackStatus');
+  if (trackStatus) {
+    if (r.trackMoving && Array.isArray(r.keyframes) && r.keyframes.length > 0) {
+      trackStatus.textContent = `✅ Đã có ${r.keyframes.length} mốc Optical Flow.`;
+    } else {
+      trackStatus.textContent = '';
+    }
+  }
+}
+
+function updateSelectedBlurProp(prop, val) {
+  const r = getSelectedBlurRegion();
+  if (!r) return;
+  if (prop === 'effect') {
+    r.effect = val === 'mosaic' ? 'mosaic' : 'gaussian';
+  } else if (prop === 'strength' || prop === 'intensity') {
+    const sv = Math.max(1, Math.min(100, Math.round(Number(val) || 35)));
+    r.strength = sv;
+    r.intensity = sv;
+    const lbl = document.getElementById('subEdBlurStrengthVal');
+    if (lbl) lbl.textContent = String(sv);
+  } else if (prop === 'feather') {
+    const fv = Math.max(0, Math.min(50, Math.round(Number(val) ?? 12)));
+    r.feather = fv;
+    const lbl = document.getElementById('subEdBlurFeatherVal');
+    if (lbl) lbl.textContent = String(fv);
+  } else if (prop === 'startSec') {
+    r.startSec = Math.max(0, Number(val) || 0);
+  } else if (prop === 'endSec') {
+    r.endSec = Math.max(r.startSec + 0.05, Number(val) || r.startSec + 1);
+  } else if (prop === 'trackMoving') {
+    r.trackMoving = Boolean(val);
+  }
+  renderSubEdBlurList();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function updateSelectedBlurRectFromInputs() {
+  const r = getSelectedBlurRegion();
+  if (!r) return;
+  const x = Math.max(0, Math.min(98, Number(document.getElementById('subEdBlurX')?.value || 0))) / 100;
+  const y = Math.max(0, Math.min(98, Number(document.getElementById('subEdBlurY')?.value || 0))) / 100;
+  const w = Math.max(1, Math.min(100 - x * 100, Number(document.getElementById('subEdBlurW')?.value || 20))) / 100;
+  const h = Math.max(1, Math.min(100 - y * 100, Number(document.getElementById('subEdBlurH')?.value || 10))) / 100;
+  r.x = Number(x.toFixed(4));
+  r.y = Number(y.toFixed(4));
+  r.w = Number(w.toFixed(4));
+  r.h = Number(h.toFixed(4));
+  renderSubEdBlurList();
+  renderSubEdCanvasFrame();
+}
+
+function setBlurTimeFromPlayhead(field) {
+  const r = getSelectedBlurRegion();
+  const video = document.getElementById('subEdVideo');
+  if (!r || !video) return;
+  const cur = Number((video.currentTime || 0).toFixed(2));
+  if (field === 'startSec') {
+    r.startSec = cur;
+    if (r.endSec <= r.startSec) r.endSec = Number((r.startSec + 1.0).toFixed(2));
+  } else {
+    r.endSec = Math.max(r.startSec + 0.1, cur);
+  }
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+function deleteSelectedBlurRegion() {
+  if (!subEdState.selectedBlurId) return;
+  subEdState.blurRegions = subEdState.blurRegions.filter((r) => r.id !== subEdState.selectedBlurId);
+  subEdState.selectedBlurId = subEdState.blurRegions[0]?.id || null;
+  renderSubEdBlurList();
+  renderSubEdBlurInspector();
+  renderSubEdTimeline();
+  renderSubEdCanvasFrame();
+}
+
+async function runSelectedBlurOpticalFlow() {
+  const r = getSelectedBlurRegion();
+  const videoPath = ocrVideoPathValue();
+  if (!r || !videoPath) {
+    toast('Vui lòng chọn video và 1 vùng làm mờ trước!', 'warn');
+    return;
+  }
+  const btn = document.getElementById('subEdRunTrackBtn');
+  const statusEl = document.getElementById('subEdTrackStatus');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang chạy Optical Flow...';
+  }
+  if (statusEl) statusEl.textContent = 'Đang theo dõi chuyển động...';
+
+  try {
+    const res = await fetch('/api/editor/track-region', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath,
+        region: r,
+        fps: 8.0
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Optical Flow thất bại');
+    r.keyframes = data.keyframes || [];
+    r.trackMoving = true;
+    const trackCheck = document.getElementById('subEdBlurTrackCheck');
+    if (trackCheck) trackCheck.checked = true;
+    if (statusEl) {
+      statusEl.textContent = `✅ Đã tạo ${r.keyframes.length} mốc (${data.fallbackUsed ? 'có tự giữ vị trí an toàn khi mất dấu' : 'theo dõi mượt'})`;
+    }
+    renderSubEdBlurList();
+    renderSubEdCanvasFrame();
+    toast(`🎯 Đã hoàn tất Optical Flow tracking (${r.keyframes.length} mốc thời gian)!`);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = '❌ Lỗi: ' + e.message;
+    toast('Lỗi Optical Flow: ' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🎯 Chạy Optical Flow ngay';
+    }
+  }
+}
+
+/** Tính tọa độ (x, y, w, h) nội suy của vùng blur tại thời điểm t */
+function getInterpolatedBlurRect(region, t) {
+  if (region.trackMoving && Array.isArray(region.keyframes) && region.keyframes.length > 0) {
+    const kfs = region.keyframes;
+    if (t <= kfs[0].t) return { x: kfs[0].x, y: kfs[0].y, w: region.w, h: region.h };
+    if (t >= kfs[kfs.length - 1].t) return { x: kfs[kfs.length - 1].x, y: kfs[kfs.length - 1].y, w: region.w, h: region.h };
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i];
+      const b = kfs[i + 1];
+      if (t >= a.t && t <= b.t) {
+        const dt = Math.max(0.0001, b.t - a.t);
+        const ratio = (t - a.t) / dt;
+        return {
+          x: a.x + (b.x - a.x) * ratio,
+          y: a.y + (b.y - a.y) * ratio,
+          w: region.w,
+          h: region.h
+        };
+      }
+    }
+  }
+  return { x: region.x, y: region.y, w: region.w, h: region.h };
+}
+
+/* ---------- SUBTITLE STYLING (B1..B13) ---------- */
+function syncStyleInputsFromState() {
+  const s = subEdState.style;
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(v);
+  };
+  const setChk = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = Boolean(v);
+  };
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(v);
+  };
+  setVal('subStyleFont', s.fontFamily);
+  setVal('subStyleSize', s.fontSize);
+  setTxt('subStyleSizeVal', s.fontSize);
+  setVal('subStyleTextField', s.textField);
+  setVal('subStyleColor', s.textColor);
+  setChk('subStyleBold', s.bold);
+  setChk('subStyleItalic', s.italic);
+  setChk('subStyleOutlineCheck', s.outlineEnabled);
+  setVal('subStyleOutlineColor', s.outlineColor);
+  setVal('subStyleOutlineWidth', s.outlineWidth);
+  setTxt('subStyleOutlineWidthVal', s.outlineWidth);
+  setChk('subStyleShadowCheck', s.shadowEnabled);
+  setVal('subStyleShadowColor', s.shadowColor);
+  setVal('subStyleShadowDist', s.shadowDistance);
+  setTxt('subStyleShadowDistVal', s.shadowDistance);
+  setVal('subStyleShadowOpacity', Math.round((s.shadowOpacity ?? 0.65) * 100));
+  setTxt('subStyleShadowOpacityVal', Math.round((s.shadowOpacity ?? 0.65) * 100));
+  setChk('subStyleBgCheck', s.bgEnabled);
+  setVal('subStyleBgColor', s.bgColor);
+  setVal('subStyleBgOpacity', Math.round((s.bgOpacity ?? 0.55) * 100));
+  setTxt('subStyleBgOpacityVal', Math.round((s.bgOpacity ?? 0.55) * 100));
+  setVal('subStyleBgPad', s.bgPadding);
+  setTxt('subStyleBgPadVal', s.bgPadding);
+  setVal('subStylePosition', s.position);
+  const posX = s.posX !== undefined ? Number(s.posX) : Number(((s.customX ?? 0.5) * 100).toFixed(1));
+  const posY =
+    s.posY !== undefined
+      ? Number(s.posY)
+      : s.position === 'top'
+      ? 12
+      : s.position === 'middle'
+      ? 50
+      : s.position === 'custom'
+      ? Number(((s.customY ?? 0.88) * 100).toFixed(1))
+      : 88;
+  setVal('subStylePosX', posX);
+  setTxt('subStylePosXVal', posX);
+  setVal('subStylePosY', posY);
+  setTxt('subStylePosYVal', posY);
+  setVal('subStyleLineSpacing', s.lineSpacing);
+  setTxt('subStyleLineSpacingVal', s.lineSpacing);
+  setVal('subStyleMaxChars', s.maxCharsPerLine);
+  setTxt('subStyleMaxCharsVal', s.maxCharsPerLine);
+  setVal('subStyleMaxWidthPct', s.maxWidthPct);
+  setTxt('subStyleMaxWidthVal', s.maxWidthPct);
+  setChk('subStyleAutoWrapCheck', s.autoWrap);
+  updateSubEdAlignButtonsUi();
+  updateSubEdBlurPreviewBtnUi();
+}
+
+function updateSubEdAlignButtonsUi() {
+  const align = subEdState.style.alignment || 'center';
+  ['left', 'center', 'right'].forEach((a) => {
+    const id = a === 'left' ? 'subAlignLeftBtn' : a === 'right' ? 'subAlignRightBtn' : 'subAlignCenterBtn';
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.style.background = align === a ? '#dbeafe' : '';
+      btn.style.borderColor = align === a ? '#3b82f6' : '';
+      btn.style.color = align === a ? '#1d4ed8' : '';
+    }
+  });
+}
+
+function updateSubStyleLiveSampleBox() {
+  const sampleTextEl = document.getElementById('subStyleLiveSampleText');
+  const sampleBoxEl = document.getElementById('subStyleLiveSampleBox');
+  if (!sampleTextEl) return;
+
+  const s = subEdState.style || DEFAULT_SUBED_STYLE;
+  const activeSeg =
+    subEdState.segments[subEdState.selectedSegIdx] ||
+    subEdState.segments[0] ||
+    { translatedText: 'Xin chào Việt Nam — Phụ đề rõ nét, tự động chia dòng chuẩn xác', sourceText: '大家好，欢迎来到测试频道' };
+
+  let raw = activeSeg.translatedText || activeSeg.sourceText || 'Xin chào Việt Nam — Phụ đề rõ nét, tự động chia dòng chuẩn xác';
+  if (s.textField === 'sourceText') {
+    raw = activeSeg.sourceText || activeSeg.translatedText || raw;
+  } else if (s.textField === 'bilingual') {
+    const a = String(activeSeg.translatedText || '').trim();
+    const b = String(activeSeg.sourceText || '').trim();
+    raw = a && b && a !== b ? `${a}\n${b}` : a || b || raw;
+  }
+
+  const lines = wrapSubtitleTextClient(raw, s.maxCharsPerLine || 42, s.autoWrap !== false);
+  sampleTextEl.innerHTML = lines.map((l) => escapeHtml(l)).join('<br/>');
+
+  const scaledPx = Math.max(13, Math.min(34, Math.round((Number(s.fontSize) || 44) * 0.45)));
+  sampleTextEl.style.fontFamily = `"${s.fontFamily || 'Arial'}", sans-serif`;
+  sampleTextEl.style.fontSize = `${scaledPx}px`;
+  sampleTextEl.style.fontWeight = s.bold ? '700' : '400';
+  sampleTextEl.style.fontStyle = s.italic ? 'italic' : 'normal';
+  sampleTextEl.style.color = s.textColor || '#FFFFFF';
+  sampleTextEl.style.textAlign = s.alignment || 'center';
+  sampleTextEl.style.lineHeight = `${Math.round(scaledPx + (Number(s.lineSpacing) || 6) * 0.5)}px`;
+
+  if (sampleBoxEl) {
+    sampleBoxEl.style.justifyContent = s.alignment === 'left' ? 'flex-start' : s.alignment === 'right' ? 'flex-end' : 'center';
+  }
+
+  const shadows = [];
+  if (s.outlineEnabled && Number(s.outlineWidth) > 0) {
+    const ow = Math.max(1, Math.min(4, Math.round(Number(s.outlineWidth) * 0.6)));
+    const oc = s.outlineColor || '#000000';
+    shadows.push(`-${ow}px -${ow}px 0 ${oc}`, `${ow}px -${ow}px 0 ${oc}`, `-${ow}px ${ow}px 0 ${oc}`, `${ow}px ${ow}px 0 ${oc}`);
+  }
+  if (s.shadowEnabled && Number(s.shadowDistance) > 0) {
+    const sd = Math.max(1, Math.round(Number(s.shadowDistance) * 0.8));
+    const sc = hexToRgbaCss(s.shadowColor || '#000000', s.shadowOpacity ?? 0.65);
+    shadows.push(`${sd}px ${sd}px 3px ${sc}`);
+  }
+  sampleTextEl.style.textShadow = shadows.length > 0 ? shadows.join(', ') : 'none';
+
+  if (s.bgEnabled) {
+    const pad = Math.max(3, Math.round((Number(s.bgPadding) || 10) * 0.6));
+    sampleTextEl.style.background = hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.55);
+    sampleTextEl.style.padding = `${pad}px ${pad + 4}px`;
+    sampleTextEl.style.borderRadius = '6px';
+  } else {
+    sampleTextEl.style.background = 'transparent';
+    sampleTextEl.style.padding = '2px 4px';
+    sampleTextEl.style.borderRadius = '0';
+  }
+}
+
+function setSubEdAlignment(align) {
+  subEdState.style.alignment = ['left', 'center', 'right'].includes(align) ? align : 'center';
+  updateSubEdAlignButtonsUi();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function onSubEdPositionPresetChange(presetVal) {
+  const s = subEdState.style;
+  const pos = ['bottom', 'middle', 'top', 'custom'].includes(presetVal) ? presetVal : 'bottom';
+  s.position = pos;
+  if (pos === 'bottom') {
+    s.posX = 50;
+    s.posY = 88;
+    s.customX = 0.5;
+    s.customY = 0.88;
+  } else if (pos === 'middle') {
+    s.posX = 50;
+    s.posY = 50;
+    s.customX = 0.5;
+    s.customY = 0.5;
+  } else if (pos === 'top') {
+    s.posX = 50;
+    s.posY = 12;
+    s.customX = 0.5;
+    s.customY = 0.12;
+  }
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function onSubEdPositionSliderInput() {
+  const s = subEdState.style;
+  const rawX = Number(document.getElementById('subStylePosX')?.value ?? 50);
+  const rawY = Number(document.getElementById('subStylePosY')?.value ?? 88);
+  const posX = Math.max(2, Math.min(98, Number(rawX.toFixed(1))));
+  const posY = Math.max(2, Math.min(98, Number(rawY.toFixed(1))));
+  s.position = 'custom';
+  s.posX = posX;
+  s.posY = posY;
+  s.customX = Number((posX / 100).toFixed(4));
+  s.customY = Number((posY / 100).toFixed(4));
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function resetSubEdPosition() {
+  const s = subEdState.style;
+  s.position = 'bottom';
+  s.alignment = 'center';
+  s.posX = 50;
+  s.posY = 88;
+  s.customX = 0.5;
+  s.customY = 0.88;
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+  toast('↺ Đã đặt lại vị trí phụ đề về mặc định (Dưới đáy: X=50%, Y=88%).');
+}
+
+function onSubEdStyleChange() {
+  const s = subEdState.style;
+  s.fontFamily = document.getElementById('subStyleFont')?.value || 'Arial';
+  s.fontSize = Number(document.getElementById('subStyleSize')?.value || 44);
+  s.textField = document.getElementById('subStyleTextField')?.value || 'translatedText';
+  s.textColor = document.getElementById('subStyleColor')?.value || '#FFFFFF';
+  s.bold = Boolean(document.getElementById('subStyleBold')?.checked);
+  s.italic = Boolean(document.getElementById('subStyleItalic')?.checked);
+  s.outlineEnabled = Boolean(document.getElementById('subStyleOutlineCheck')?.checked);
+  s.outlineColor = document.getElementById('subStyleOutlineColor')?.value || '#000000';
+  s.outlineWidth = Number(document.getElementById('subStyleOutlineWidth')?.value ?? 3);
+  s.shadowEnabled = Boolean(document.getElementById('subStyleShadowCheck')?.checked);
+  s.shadowColor = document.getElementById('subStyleShadowColor')?.value || '#000000';
+  s.shadowDistance = Number(document.getElementById('subStyleShadowDist')?.value ?? 2);
+  s.shadowOpacity = Number(document.getElementById('subStyleShadowOpacity')?.value ?? 65) / 100;
+  s.bgEnabled = Boolean(document.getElementById('subStyleBgCheck')?.checked);
+  s.bgColor = document.getElementById('subStyleBgColor')?.value || '#000000';
+  s.bgOpacity = Number(document.getElementById('subStyleBgOpacity')?.value ?? 55) / 100;
+  s.bgPadding = Number(document.getElementById('subStyleBgPad')?.value ?? 10);
+  s.position = document.getElementById('subStylePosition')?.value || 'bottom';
+  const posXEl = document.getElementById('subStylePosX');
+  const posYEl = document.getElementById('subStylePosY');
+  if (posXEl) {
+    s.posX = Number(posXEl.value || 50);
+    s.customX = Number((s.posX / 100).toFixed(4));
+  }
+  if (posYEl) {
+    s.posY = Number(posYEl.value || 88);
+    s.customY = Number((s.posY / 100).toFixed(4));
+  }
+  s.lineSpacing = Number(document.getElementById('subStyleLineSpacing')?.value ?? 6);
+  s.maxCharsPerLine = Number(document.getElementById('subStyleMaxChars')?.value ?? 42);
+  s.maxWidthPct = Number(document.getElementById('subStyleMaxWidthPct')?.value ?? 86);
+  s.autoWrap = Boolean(document.getElementById('subStyleAutoWrapCheck')?.checked);
+
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function resetSubEdStyle() {
+  subEdState.style = { ...DEFAULT_SUBED_STYLE };
+  syncStyleInputsFromState();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+  toast('↺ Đã đặt lại thiết kế phụ đề về mặc định.');
+}
+
+/** Chia dòng phụ đề tiếng Việt / đa ngôn ngữ phía client (khớp 100% với wrapSubtitleText ở backend, không cắt giữa từ) */
+function wrapSubtitleTextClient(text, maxCharsPerLine = 42, autoWrap = true) {
+  if (!text) return [];
+  const rawLines = String(text)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!autoWrap || maxCharsPerLine <= 0) return rawLines;
+  const wrapped = [];
+  for (const paragraph of rawLines) {
+    if (paragraph.length <= maxCharsPerLine) {
+      wrapped.push(paragraph);
+      continue;
+    }
+    const hasSpaces = /\s/.test(paragraph);
+    if (hasSpaces) {
+      const words = paragraph.split(/\s+/).filter(Boolean);
+      let currentLine = '';
+      for (const word of words) {
+        if (!currentLine) {
+          currentLine = word;
+        } else if (currentLine.length + 1 + word.length <= maxCharsPerLine) {
+          currentLine += ' ' + word;
+        } else {
+          wrapped.push(currentLine);
+          currentLine = word;
+        }
+      }
+      if (currentLine) wrapped.push(currentLine);
+    } else {
+      for (let i = 0; i < paragraph.length; i += maxCharsPerLine) {
+        wrapped.push(paragraph.slice(i, i + maxCharsPerLine));
+      }
+    }
+  }
+  return wrapped;
+}
+
+/* ---------- SUBTITLE LIST & TIMELINE (C6, C7, C8) ---------- */
+function renderSubEdSegmentsList() {
+  const wrap = document.getElementById('subEdSegmentsList');
+  const countBadge = document.getElementById('subEdSegCountBadge');
+  if (countBadge) countBadge.textContent = `${subEdState.segments.length} câu`;
+  if (!wrap) return;
+
+  if (subEdState.segments.length === 0) {
+    wrap.innerHTML = `<div class="empty-hint" style="padding:14px;font-size:12px;">Chưa có câu phụ đề nào. Bấm "📝 Trích xuất & Dịch Phụ đề" ở Bước 1 hoặc "➕ Thêm câu".</div>`;
+    return;
+  }
+
+  wrap.innerHTML = subEdState.segments
+    .map((seg, idx) => {
+      const isAct = idx === subEdState.selectedSegIdx;
+      const segIdLabel = seg.id ?? seg.index ?? idx + 1;
+      return `
+        <div class="subed-seg-item ${isAct ? 'active' : ''}" id="subEdSegRow_${idx}">
+          <button type="button" class="subed-seg-jump" onclick="jumpSubEdToSeg(${idx})" title="Tua video tới câu #${escapeHtml(segIdLabel)} (C8)">
+            #${escapeHtml(segIdLabel)}
+          </button>
+          <input type="number" step="0.1" min="0" class="folder-input" value="${Number(seg.startSec || 0).toFixed(2)}" onchange="updateSubEdSeg(${idx}, 'startSec', this.value)" />
+          <input type="number" step="0.1" min="0" class="folder-input" value="${Number(seg.endSec || 2).toFixed(2)}" onchange="updateSubEdSeg(${idx}, 'endSec', this.value)" />
+          <input type="text" class="folder-input" value="${escapeHtml(seg.sourceText || '')}" oninput="updateSubEdSeg(${idx}, 'sourceText', this.value)" placeholder="Chữ gốc..." />
+          <input type="text" class="folder-input" style="border-color:#93c5fd;background:#eff6ff;" value="${escapeHtml(seg.translatedText || '')}" oninput="updateSubEdSeg(${idx}, 'translatedText', this.value)" placeholder="Phụ đề tiếng Việt..." />
+          <button type="button" class="btn-icon-sm" onclick="removeSubEdSeg(${idx})" title="Xóa câu này">✕</button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function jumpSubEdToSeg(idx) {
+  const seg = subEdState.segments[idx];
+  if (!seg) return;
+  subEdState.selectedSegIdx = idx;
+  const video = document.getElementById('subEdVideo');
+  if (video) {
+    video.currentTime = Math.max(0, Number(seg.startSec || 0) + 0.02);
+  }
+  renderSubEdSegmentsList();
+  renderSubEdTimeline();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+}
+
+function updateSubEdSeg(idx, field, val) {
+  const seg = subEdState.segments[idx];
+  if (!seg) return;
+  // Giữ nguyên ID gốc của phân đoạn (Bắt buộc Phần IV)
+  if (field === 'startSec' || field === 'endSec') {
+    seg[field] = Math.max(0, parseFloat(val) || 0);
+    renderSubEdTimeline();
+  } else {
+    seg[field] = String(val ?? '');
+  }
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function removeSubEdSeg(idx) {
+  subEdState.segments.splice(idx, 1);
+  if (subEdState.selectedSegIdx >= subEdState.segments.length) {
+    subEdState.selectedSegIdx = subEdState.segments.length - 1;
+  }
+  renderSubEdSegmentsList();
+  renderSubEdTimeline();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function addSubEdSegment() {
+  const video = document.getElementById('subEdVideo');
+  const last = subEdState.segments[subEdState.segments.length - 1];
+  const startSec = video && video.currentTime > 0 ? Number(video.currentTime.toFixed(2)) : last ? Number((last.endSec + 0.2).toFixed(2)) : 0.0;
+  const endSec = Number((startSec + 2.5).toFixed(2));
+  const nextId = subEdState.segments.reduce((m, s) => Math.max(m, Number(s.id ?? s.index) || 0), 0) + 1;
+  subEdState.segments.push({
+    id: nextId,
+    index: subEdState.segments.length + 1,
+    speakerId: 'speaker_1',
+    startSec,
+    endSec,
+    sourceText: '',
+    translatedText: 'Câu phụ đề mới'
+  });
+  subEdState.selectedSegIdx = subEdState.segments.length - 1;
+  renderSubEdSegmentsList();
+  renderSubEdTimeline();
+  updateSubStyleLiveSampleBox();
+  renderSubEdCanvasFrame();
+  scheduleSaveSubEdContext();
+}
+
+function renderSubEdTimeline() {
+  const blurTrack = document.getElementById('subEdTimelineBlurTrack');
+  const subTrack = document.getElementById('subEdTimelineSubTrack');
+  const video = document.getElementById('subEdVideo');
+  const dur = Math.max(1, Number(subEdState.videoInfo?.duration || video?.duration || 30));
+  const cur = Number(video?.currentTime || 0);
+  const playheadPct = Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2);
+
+  if (blurTrack) {
+    const blocks = subEdState.blurRegions
+      .filter((r) => r.enabled !== false)
+      .map((r) => {
+        const left = Math.max(0, Math.min(100, ((Number(r.startSec || 0)) / dur) * 100));
+        const width = Math.max(1, Math.min(100 - left, (((Number(r.endSec || dur)) - Number(r.startSec || 0)) / dur) * 100));
+        const isSel = r.id === subEdState.selectedBlurId;
+        return `<div class="subed-track-block blur-block ${isSel ? 'active' : ''}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%;" onclick="event.stopPropagation(); selectBlurRegion('${escapeHtml(r.id)}')" title="${escapeHtml(r.label || r.id)} (${Number(r.startSec).toFixed(1)}s - ${Number(r.endSec).toFixed(1)}s)">${escapeHtml(r.label || 'Blur')}</div>`;
+      })
+      .join('');
+    blurTrack.innerHTML = `${blocks}<div class="subed-track-playhead" style="left:${playheadPct}%;"></div>`;
+  }
+
+  if (subTrack) {
+    const blocks = subEdState.segments
+      .map((s, idx) => {
+        const left = Math.max(0, Math.min(100, ((Number(s.startSec || 0)) / dur) * 100));
+        const width = Math.max(0.8, Math.min(100 - left, (((Number(s.endSec || 0)) - Number(s.startSec || 0)) / dur) * 100));
+        const isSel = idx === subEdState.selectedSegIdx;
+        const txt = s.translatedText || s.sourceText || `#${s.id ?? idx + 1}`;
+        return `<div class="subed-track-block sub-block ${isSel ? 'active' : ''}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%;" onclick="event.stopPropagation(); jumpSubEdToSeg(${idx})" title="#${escapeHtml(s.id ?? idx + 1)}: ${escapeHtml(txt)}">${escapeHtml(txt)}</div>`;
+      })
+      .join('');
+    subTrack.innerHTML = `${blocks}<div class="subed-track-playhead" style="left:${playheadPct}%;"></div>`;
+  }
+}
+
+/* ---------- LIVE PREVIEW CANVAS & ASPECT-RATIO SAFE COORDINATE MAPPING (C1, C2, A3, A6) ---------- */
+function toggleSubEdPlay() {
+  const video = document.getElementById('subEdVideo');
+  if (!video || !subEdState.videoPath) {
+    toast('Vui lòng chọn video ở bước 1 trước!', 'warn');
+    return;
+  }
+  if (video.paused || video.ended) {
+    video.play().catch((e) => toast('Không thể phát video: ' + e.message, 'error'));
+  } else {
+    video.pause();
+  }
+}
+
+function stepSubEdTime(deltaSec) {
+  const video = document.getElementById('subEdVideo');
+  if (!video || !subEdState.videoPath) return;
+  const dur = Number(video.duration || subEdState.videoInfo?.duration || 0);
+  video.currentTime = Math.max(0, Math.min(dur > 0 ? dur : 99999, (video.currentTime || 0) + Number(deltaSec || 0)));
+  renderSubEdCanvasFrame();
+  renderSubEdTimeline();
+}
+
+function onSubEdScrub(val) {
+  const video = document.getElementById('subEdVideo');
+  if (!video) return;
+  video.currentTime = Math.max(0, Number(val) || 0);
+  renderSubEdCanvasFrame();
+  renderSubEdTimeline();
+}
+
+/**
+ * Tính khung hiển thị thực tế của nội dung video bên trong #subEdCanvas (object-fit: contain),
+ * bảo đảm tọa độ vùng blur và phụ đề chính xác tuyệt đối với mọi tỷ lệ khung hình (16:9, 9:16, 1:1, 4:3).
+ */
+function getSubEdVideoDisplayRect(canvasWidth, canvasHeight) {
+  const video = document.getElementById('subEdVideo');
+  const vw = Number(video?.videoWidth || subEdState.videoInfo?.width || 1280);
+  const vh = Number(video?.videoHeight || subEdState.videoInfo?.height || 720);
+  if (!vw || !vh || !canvasWidth || !canvasHeight) {
+    return { x: 0, y: 0, w: canvasWidth || 640, h: canvasHeight || 360, vw: 1280, vh: 720 };
+  }
+  const scale = Math.min(canvasWidth / vw, canvasHeight / vh);
+  const w = vw * scale;
+  const h = vh * scale;
+  const x = (canvasWidth - w) / 2;
+  const y = (canvasHeight - h) / 2;
+  return { x, y, w, h, vw, vh, scale };
+}
+
+function hexToRgbaCss(hex, opacity = 1) {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim());
+  const h = m ? m[1] : '000000';
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, Number(opacity)))})`;
+}
+
+function renderSubEdCanvasFrame() {
+  const canvas = document.getElementById('subEdCanvas');
+  const video = document.getElementById('subEdVideo');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+
+  const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { width: 640, height: 360 };
+  const cw = Math.max(320, Math.round(rect.width || 640));
+  const ch = Math.max(180, Math.round(rect.height || 360));
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, cw, ch);
+
+  const curTime = Number(video?.currentTime || 0);
+  const dur = Number(video?.duration || subEdState.videoInfo?.duration || 0);
+  const clockEl = document.getElementById('subEdClockLabel');
+  if (clockEl) {
+    clockEl.textContent = `${fmtSubEdTime(curTime)} / ${fmtSubEdTime(dur)}`;
+  }
+  const scrubber = document.getElementById('subEdScrubber');
+  if (scrubber && document.activeElement !== scrubber) {
+    if (dur > 0) scrubber.max = String(dur);
+    scrubber.value = String(curTime);
+  }
+
+  if (!subEdState.videoPath) return;
+
+  const disp = getSubEdVideoDisplayRect(cw, ch);
+  const showBlur = subEdState.showBlurPreview !== false && document.getElementById('subEdToggleBlurCheck')?.checked !== false;
+  const showBoxes = document.getElementById('subEdShowBoxesCheck')?.checked !== false;
+  const showSub = document.getElementById('subEdToggleSubCheck')?.checked !== false;
+
+  // 1. Vẽ hiệu ứng Smart Blur (Gaussian / Mosaic) trực tiếp từ frame video
+  for (const r of subEdState.blurRegions) {
+    if (r.enabled === false) continue;
+    const inTime = curTime >= Number(r.startSec || 0) - 0.02 && curTime <= Number(r.endSec || 99999) + 0.02;
+    if (!inTime) continue;
+
+    const interp = getInterpolatedBlurRect(r, curTime);
+    const rx = disp.x + interp.x * disp.w;
+    const ry = disp.y + interp.y * disp.h;
+    const rw = Math.max(8, interp.w * disp.w);
+    const rh = Math.max(8, interp.h * disp.h);
+
+    if (showBlur && video && video.readyState >= 2) {
+      const sx = Math.max(0, Math.round(interp.x * disp.vw));
+      const sy = Math.max(0, Math.round(interp.y * disp.vh));
+      const sw = Math.max(4, Math.min(disp.vw - sx, Math.round(interp.w * disp.vw)));
+      const sh = Math.max(4, Math.min(disp.vh - sy, Math.round(interp.h * disp.vh)));
+
+      if (!subEdState.offscreenCanvas && typeof document.createElement === 'function') {
+        subEdState.offscreenCanvas = document.createElement('canvas');
+      }
+      if (!subEdState.offscreenCanvas2 && typeof document.createElement === 'function') {
+        subEdState.offscreenCanvas2 = document.createElement('canvas');
+      }
+      const off = subEdState.offscreenCanvas;
+      const offCtx = off && typeof off.getContext === 'function' ? off.getContext('2d') : null;
+      const off2 = subEdState.offscreenCanvas2;
+      const offCtx2 = off2 && typeof off2.getContext === 'function' ? off2.getContext('2d') : null;
+
+      if (off && offCtx && sw > 0 && sh > 0) {
+        const strengthVal = Math.max(1, Math.min(100, Number(r.strength ?? r.intensity ?? 38)));
+        const featherVal = Math.max(0, Math.min(50, Number(r.feather ?? 12)));
+        const patchW = Math.max(16, Math.round(rw));
+        const patchH = Math.max(16, Math.round(rh));
+
+        if (r.effect === 'mosaic') {
+          // Mosaic Blur: thu nhỏ theo cường độ rồi phóng lại sắc nét (imageSmoothingEnabled = false)
+          const factor = Math.max(3, Math.round(3 + (strengthVal / 100) * 28));
+          const mw = Math.max(2, Math.round(patchW / factor));
+          const mh = Math.max(2, Math.round(patchH / factor));
+          if (off2 && offCtx2) {
+            off2.width = mw;
+            off2.height = mh;
+            offCtx2.imageSmoothingEnabled = true;
+            offCtx2.drawImage(video, sx, sy, sw, sh, 0, 0, mw, mh);
+
+            off.width = patchW;
+            off.height = patchH;
+            offCtx.clearRect(0, 0, patchW, patchH);
+            offCtx.imageSmoothingEnabled = false;
+            offCtx.drawImage(off2, 0, 0, mw, mh, 0, 0, patchW, patchH);
+          } else {
+            off.width = mw;
+            off.height = mh;
+            offCtx.imageSmoothingEnabled = true;
+            offCtx.drawImage(video, sx, sy, sw, sh, 0, 0, mw, mh);
+          }
+        } else {
+          // Gaussian Blur: kết hợp đa tầng Bilinear Downscale/Upscale + ctx.filter để hiển thị rõ nét ngay lập tức
+          // trên mọi trình duyệt và macOS WKWebView theo đúng mức cường độ (5..100)
+          const downRatio = Math.max(1.8, 1.4 + (strengthVal / 100) * 15.5);
+          const dw1 = Math.max(3, Math.round(patchW / downRatio));
+          const dh1 = Math.max(3, Math.round(patchH / downRatio));
+          const dw2 = Math.max(2, Math.round(dw1 * 0.65));
+          const dh2 = Math.max(2, Math.round(dh1 * 0.65));
+          const blurPx = Math.max(1.5, Number(((strengthVal / 100) * 14).toFixed(1)));
+
+          off.width = patchW;
+          off.height = patchH;
+          offCtx.clearRect(0, 0, patchW, patchH);
+
+          if (off2 && offCtx2) {
+            off2.width = dw1;
+            off2.height = dh1;
+            offCtx2.imageSmoothingEnabled = true;
+            offCtx2.drawImage(video, sx, sy, sw, sh, 0, 0, dw1, dh1);
+
+            // Bước mịn thứ 2 để loại bỏ hoàn toàn răng cưa, tạo phân bố Gaussian mượt
+            offCtx.imageSmoothingEnabled = true;
+            offCtx.drawImage(off2, 0, 0, dw1, dh1, 0, 0, dw2, dh2);
+            offCtx2.clearRect(0, 0, dw1, dw1);
+            offCtx2.drawImage(off, 0, 0, dw2, dh2, 0, 0, dw1, dh1);
+
+            offCtx.clearRect(0, 0, patchW, patchH);
+            offCtx.save();
+            if ('filter' in offCtx) {
+              offCtx.filter = `blur(${blurPx}px)`;
+            }
+            // Vẽ mở rộng nhẹ ra ngoài biên trước khi clip/feather để tránh viền tối khi blur
+            const bleed = Math.min(12, Math.round(blurPx));
+            offCtx.drawImage(off2, 0, 0, dw1, dh1, -bleed, -bleed, patchW + bleed * 2, patchH + bleed * 2);
+            offCtx.restore();
+          } else {
+            offCtx.save();
+            if ('filter' in offCtx) offCtx.filter = `blur(${blurPx}px)`;
+            offCtx.drawImage(video, sx, sy, sw, sh, 0, 0, patchW, patchH);
+            offCtx.restore();
+          }
+        }
+
+        // Áp dụng độ mềm viền Feather (0..50) cho cả Gaussian Blur và Mosaic Blur trên Preview
+        if (featherVal > 0 && off.width === patchW && off.height === patchH && typeof offCtx.createLinearGradient === 'function') {
+          const maxFeather = Math.max(1, Math.floor(Math.min(patchW, patchH) * 0.45));
+          const fPx = Math.max(2, Math.min(maxFeather, Math.round(Math.min(patchW, patchH) * (featherVal / 100) * 0.85)));
+          const fxRatio = Math.min(0.46, fPx / Math.max(1, patchW));
+          const fyRatio = Math.min(0.46, fPx / Math.max(1, patchH));
+
+          offCtx.save();
+          offCtx.globalCompositeOperation = 'destination-in';
+
+          // Mặt nạ mềm viền ngang (Trái - Phải)
+          const gradH = offCtx.createLinearGradient(0, 0, patchW, 0);
+          gradH.addColorStop(0, 'rgba(0,0,0,0)');
+          gradH.addColorStop(fxRatio * 0.45, 'rgba(0,0,0,0.45)');
+          gradH.addColorStop(fxRatio, 'rgba(0,0,0,1)');
+          gradH.addColorStop(1 - fxRatio, 'rgba(0,0,0,1)');
+          gradH.addColorStop(1 - fxRatio * 0.45, 'rgba(0,0,0,0.45)');
+          gradH.addColorStop(1, 'rgba(0,0,0,0)');
+          offCtx.fillStyle = gradH;
+          offCtx.fillRect(0, 0, patchW, patchH);
+
+          // Mặt nạ mềm viền dọc (Trên - Dưới)
+          const gradV = offCtx.createLinearGradient(0, 0, 0, patchH);
+          gradV.addColorStop(0, 'rgba(0,0,0,0)');
+          gradV.addColorStop(fyRatio * 0.45, 'rgba(0,0,0,0.45)');
+          gradV.addColorStop(fyRatio, 'rgba(0,0,0,1)');
+          gradV.addColorStop(1 - fyRatio, 'rgba(0,0,0,1)');
+          gradV.addColorStop(1 - fyRatio * 0.45, 'rgba(0,0,0,0.45)');
+          gradV.addColorStop(1, 'rgba(0,0,0,0)');
+          offCtx.fillStyle = gradV;
+          offCtx.fillRect(0, 0, patchW, patchH);
+
+          offCtx.restore();
+        }
+
+        ctx.save();
+        if (r.effect === 'mosaic' && off.width !== patchW) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(off, 0, 0, off.width, off.height, rx, ry, rw, rh);
+        } else {
+          ctx.drawImage(off, 0, 0, off.width, off.height, rx, ry, rw, rh);
+        }
+        ctx.restore();
+      } else {
+        // Fallback bán trong suốt nếu video chưa decode frame
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+        ctx.fillRect(rx, ry, rw, rh);
+      }
+    }
+
+    // Vẽ khung điều khiển vùng blur (A6)
+    if (showBoxes) {
+      const isSel = r.id === subEdState.selectedBlurId;
+      ctx.save();
+      ctx.strokeStyle = isSel ? '#f59e0b' : 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = isSel ? 2 : 1.5;
+      ctx.setLineDash(isSel ? [] : [5, 3]);
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      // Nhãn vùng
+      ctx.setLineDash([]);
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      const tag = `${r.label || 'Blur'} (${r.effect === 'mosaic' ? 'Mosaic' : 'Gaussian'})`;
+      const tw = ctx.measureText(tag).width + 8;
+      ctx.fillStyle = isSel ? '#f59e0b' : 'rgba(15, 23, 42, 0.78)';
+      ctx.fillRect(rx, Math.max(disp.y, ry - 16), tw, 16);
+      ctx.fillStyle = isSel ? '#0f172a' : '#f8fafc';
+      ctx.fillText(tag, rx + 4, Math.max(disp.y + 12, ry - 4));
+
+      // 8 điểm kéo (handles) khi vùng đang được chọn
+      if (isSel) {
+        const handles = getBoxHandles(rx, ry, rw, rh);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 1.5;
+        for (const h of handles) {
+          ctx.fillRect(h.x - 4, h.y - 4, 8, 8);
+          ctx.strokeRect(h.x - 4, h.y - 4, 8, 8);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // Nếu người dùng đang kéo chuột tạo vùng mới (A3)
+  if (subEdState.dragState && subEdState.dragState.mode === 'create') {
+    const ds = subEdState.dragState;
+    const x = Math.min(ds.startX, ds.curX);
+    const y = Math.min(ds.startY, ds.curY);
+    const w = Math.abs(ds.curX - ds.startX);
+    const h = Math.abs(ds.curY - ds.startY);
+    ctx.save();
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  // 2. Vẽ phụ đề mới với đầy đủ style tiếng Việt Unicode (B1..B13, C1, C2)
+  if (showSub && subEdState.segments.length > 0) {
+    const activeSeg = subEdState.segments.find((s) => curTime >= Number(s.startSec || 0) && curTime <= Number(s.endSec || 0));
+    if (activeSeg) {
+      drawStyledSubtitleOnCanvas(ctx, disp, activeSeg, subEdState.style);
+    }
+  }
+}
+
+function drawStyledSubtitleOnCanvas(ctx, disp, seg, style) {
+  let rawText = '';
+  if (style.textField === 'sourceText') {
+    rawText = seg.sourceText || seg.translatedText || '';
+  } else if (style.textField === 'bilingual') {
+    const a = String(seg.translatedText || '').trim();
+    const b = String(seg.sourceText || '').trim();
+    rawText = a && b && a !== b ? `${a}\n${b}` : a || b;
+  } else {
+    rawText = seg.translatedText || seg.sourceText || '';
+  }
+  if (!rawText || !rawText.trim()) return;
+
+  const lines = wrapSubtitleTextClient(rawText, style.maxCharsPerLine || 42, style.autoWrap !== false);
+  if (lines.length === 0) return;
+
+  // Quy đổi kích thước chữ đồng bộ 1:1 với generateAssContent (libass) ở mọi độ phân giải (16:9, 9:16, 1:1, 4:3)
+  const playW = Math.max(320, Math.round(Number(disp.vw) || 1920));
+  const playH = Math.max(240, Math.round(Number(disp.vh) || 1080));
+  const refDim = playW < playH ? playW * (1080 / 608) : playH;
+  const assScale = refDim / 1080;
+  const videoToCanvasScale = disp.h / playH;
+  const scaleFactor = assScale * videoToCanvasScale;
+  // Trong libass/FreeType, Fontsize là tổng chiều cao bảng font (ascender + descender + internal leading),
+  // tương ứng hệ số 0.78 trên em-square của HTML5 Canvas để chiều cao pixel chữ cái khớp 100% với video xuất thực tế
+  const LIBASS_TO_CANVAS_EM_RATIO = 0.78;
+  const fontPx = Math.max(8, Number(((Number(style.fontSize) || 44) * scaleFactor * LIBASS_TO_CANVAS_EM_RATIO).toFixed(2)));
+  const lineGapPx = (Number(style.lineSpacing) || 6) * scaleFactor;
+  const lineHeight = fontPx * 1.18 + lineGapPx;
+  const padPx = (Number(style.bgPadding) || 10) * scaleFactor;
+  const outlinePx = style.outlineEnabled ? Math.max(0.5, (Number(style.outlineWidth) || 3) * scaleFactor * 0.85) : 0;
+
+  ctx.save();
+  const fontWeight = style.bold ? '700' : '400';
+  const fontStyle = style.italic ? 'italic' : 'normal';
+  ctx.font = `${fontStyle} ${fontWeight} ${fontPx}px "${style.fontFamily || 'Arial'}", sans-serif`;
+  ctx.textBaseline = 'middle';
+
+  // Đo chiều rộng từng dòng
+  const lineWidths = lines.map((l) => ctx.measureText(l).width);
+  const maxLineW = Math.max(...lineWidths, 10);
+  const totalBlockH = lines.length * lineHeight - lineGapPx;
+
+  // Tính tọa độ X và Y trực tiếp từ posX / posY (customX / customY) đồng nhất cho cả preset lẫn tùy chỉnh
+  const cx = style.customX !== undefined ? Number(style.customX) : style.posX !== undefined ? Number(style.posX) / 100 : 0.5;
+  const cy =
+    style.customY !== undefined
+      ? Number(style.customY)
+      : style.posY !== undefined
+      ? Number(style.posY) / 100
+      : style.position === 'top'
+      ? 0.12
+      : style.position === 'middle'
+      ? 0.5
+      : 0.88;
+  const anchorX = disp.x + cx * disp.w;
+  const blockTopY = disp.y + cy * disp.h - totalBlockH / 2;
+
+  // Vẽ Background Box nếu bật (B7, B8)
+  if (style.bgEnabled) {
+    let boxX = anchorX - maxLineW / 2 - padPx;
+    if (style.alignment === 'left') boxX = anchorX - padPx;
+    else if (style.alignment === 'right') boxX = anchorX - maxLineW - padPx;
+
+    const boxY = blockTopY - padPx;
+    const boxW = maxLineW + padPx * 2;
+    const boxH = totalBlockH + padPx * 2;
+
+    ctx.fillStyle = hexToRgbaCss(style.bgColor || '#000000', style.bgOpacity ?? 0.55);
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(boxX, boxY, boxW, boxH, 6);
+    } else {
+      ctx.rect(boxX, boxY, boxW, boxH);
+    }
+    ctx.fill();
+  }
+
+  // Vẽ từng dòng chữ
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lw = lineWidths[i];
+    const lineCenterY = blockTopY + i * lineHeight + fontPx / 2;
+    let drawX = anchorX - lw / 2;
+    if (style.alignment === 'left') drawX = anchorX;
+    else if (style.alignment === 'right') drawX = anchorX - lw;
+
+    // Shadow (B5, B6)
+    if (style.shadowEnabled && Number(style.shadowDistance) > 0) {
+      ctx.save();
+      const sDist = Math.max(1, Number(style.shadowDistance) * scaleFactor);
+      ctx.shadowColor = hexToRgbaCss(style.shadowColor || '#000000', style.shadowOpacity ?? 0.65);
+      ctx.shadowOffsetX = sDist;
+      ctx.shadowOffsetY = sDist;
+      ctx.shadowBlur = Math.max(0, (Number(style.shadowBlur) || 2) * scaleFactor);
+      ctx.fillStyle = hexToRgbaCss(style.shadowColor || '#000000', style.shadowOpacity ?? 0.65);
+      ctx.fillText(line, drawX, lineCenterY);
+      ctx.restore();
+    }
+
+    // Outline (B4)
+    if (style.outlineEnabled && outlinePx > 0) {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth = outlinePx * 2;
+      ctx.strokeStyle = style.outlineColor || '#000000';
+      ctx.strokeText(line, drawX, lineCenterY);
+      ctx.restore();
+    }
+
+    // Fill Text (B3)
+    ctx.fillStyle = style.textColor || '#FFFFFF';
+    ctx.fillText(line, drawX, lineCenterY);
+  }
+
+  ctx.restore();
+}
+
+function getBoxHandles(x, y, w, h) {
+  return [
+    { code: 'nw', x, y },
+    { code: 'n', x: x + w / 2, y },
+    { code: 'ne', x: x + w, y },
+    { code: 'e', x: x + w, y: y + h / 2 },
+    { code: 'se', x: x + w, y: y + h },
+    { code: 's', x: x + w / 2, y: y + h },
+    { code: 'sw', x, y: y + h },
+    { code: 'w', x, y: y + h / 2 }
+  ];
+}
+
+function bindSubEdEventsOnce() {
+  if (subEdState.canvasBound) return;
+  const canvas = document.getElementById('subEdCanvas');
+  const video = document.getElementById('subEdVideo');
+  if (!canvas || !video) return;
+  subEdState.canvasBound = true;
+
+  video.addEventListener('timeupdate', () => {
+    renderSubEdCanvasFrame();
+    renderSubEdTimeline();
+  });
+  video.addEventListener('play', () => {
+    const btn = document.getElementById('subEdPlayBtn');
+    if (btn) btn.textContent = '⏸ Tạm dừng';
+    const loop = () => {
+      if (!video.paused && !video.ended && currentWorkspaceTab === 'ocr') {
+        renderSubEdCanvasFrame();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(loop);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(loop);
+  });
+  video.addEventListener('pause', () => {
+    const btn = document.getElementById('subEdPlayBtn');
+    if (btn) btn.textContent = '▶ Phát';
+    renderSubEdCanvasFrame();
+  });
+  video.addEventListener('loadedmetadata', () => {
+    renderSubEdCanvasFrame();
+    renderSubEdTimeline();
+  });
+
+  // Tương tác chuột trên Canvas: Tạo vùng mới (A3), Di chuyển & Resize vùng blur (A6)
+  canvas.addEventListener('mousedown', (ev) => {
+    if (!subEdState.videoPath) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const disp = getSubEdVideoDisplayRect(canvas.width, canvas.height);
+    const curTime = Number(video.currentTime || 0);
+
+    // Kiểm tra hit-test trên vùng đang chọn (8 handles) trước
+    const sel = getSelectedBlurRegion();
+    if (sel && sel.enabled !== false && !subEdState.drawMode) {
+      const interp = getInterpolatedBlurRect(sel, curTime);
+      const rx = disp.x + interp.x * disp.w;
+      const ry = disp.y + interp.y * disp.h;
+      const rw = interp.w * disp.w;
+      const rh = interp.h * disp.h;
+      const handles = getBoxHandles(rx, ry, rw, rh);
+      for (const h of handles) {
+        if (Math.abs(mx - h.x) <= 7 && Math.abs(my - h.y) <= 7) {
+          subEdState.dragState = {
+            mode: 'resize',
+            handle: h.code,
+            regionId: sel.id,
+            startMx: mx,
+            startMy: my,
+            origX: sel.x,
+            origY: sel.y,
+            origW: sel.w,
+            origH: sel.h,
+            disp
+          };
+          return;
+        }
+      }
+    }
+
+    // Kiểm tra hit-test bên trong bất kỳ vùng blur nào đang hiển thị
+    if (!subEdState.drawMode) {
+      for (let i = subEdState.blurRegions.length - 1; i >= 0; i--) {
+        const r = subEdState.blurRegions[i];
+        if (r.enabled === false) continue;
+        if (curTime < Number(r.startSec || 0) - 0.05 || curTime > Number(r.endSec || 99999) + 0.05) continue;
+        const interp = getInterpolatedBlurRect(r, curTime);
+        const rx = disp.x + interp.x * disp.w;
+        const ry = disp.y + interp.y * disp.h;
+        const rw = interp.w * disp.w;
+        const rh = interp.h * disp.h;
+        if (mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh) {
+          subEdState.selectedBlurId = r.id;
+          subEdState.dragState = {
+            mode: 'move',
+            regionId: r.id,
+            startMx: mx,
+            startMy: my,
+            origX: r.x,
+            origY: r.y,
+            disp
+          };
+          renderSubEdBlurList();
+          renderSubEdBlurInspector();
+          renderSubEdCanvasFrame();
+          return;
+        }
+      }
+    }
+
+    // Nếu đang ở chế độ Kéo chuột tạo vùng (A3)
+    if (subEdState.drawMode) {
+      subEdState.dragState = {
+        mode: 'create',
+        startX: mx,
+        startY: my,
+        curX: mx,
+        curY: my,
+        disp
+      };
+    }
+  });
+
+  window.addEventListener('mousemove', (ev) => {
+    if (!subEdState.dragState) return;
+    const ds = subEdState.dragState;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+
+    if (ds.mode === 'create') {
+      ds.curX = mx;
+      ds.curY = my;
+      renderSubEdCanvasFrame();
+      return;
+    }
+
+    const r = subEdState.blurRegions.find((x) => x.id === ds.regionId);
+    if (!r) return;
+    const dxNorm = (mx - ds.startMx) / Math.max(1, ds.disp.w);
+    const dyNorm = (my - ds.startMy) / Math.max(1, ds.disp.h);
+
+    if (ds.mode === 'move') {
+      r.x = Number(Math.max(0, Math.min(1 - r.w, ds.origX + dxNorm)).toFixed(4));
+      r.y = Number(Math.max(0, Math.min(1 - r.h, ds.origY + dyNorm)).toFixed(4));
+      renderSubEdBlurInspector();
+      renderSubEdCanvasFrame();
+    } else if (ds.mode === 'resize') {
+      let nx = ds.origX;
+      let ny = ds.origY;
+      let nw = ds.origW;
+      let nh = ds.origH;
+      const h = ds.handle;
+      if (h.includes('e')) nw = Math.max(0.02, Math.min(1 - nx, ds.origW + dxNorm));
+      if (h.includes('s')) nh = Math.max(0.02, Math.min(1 - ny, ds.origH + dyNorm));
+      if (h.includes('w')) {
+        const maxDx = ds.origW - 0.02;
+        const d = Math.max(-ds.origX, Math.min(maxDx, dxNorm));
+        nx = ds.origX + d;
+        nw = ds.origW - d;
+      }
+      if (h.includes('n')) {
+        const maxDy = ds.origH - 0.02;
+        const d = Math.max(-ds.origY, Math.min(maxDy, dyNorm));
+        ny = ds.origY + d;
+        nh = ds.origH - d;
+      }
+      r.x = Number(nx.toFixed(4));
+      r.y = Number(ny.toFixed(4));
+      r.w = Number(nw.toFixed(4));
+      r.h = Number(nh.toFixed(4));
+      renderSubEdBlurInspector();
+      renderSubEdCanvasFrame();
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!subEdState.dragState) return;
+    const ds = subEdState.dragState;
+    subEdState.dragState = null;
+
+    if (ds.mode === 'create') {
+      const xPx = Math.min(ds.startX, ds.curX);
+      const yPx = Math.min(ds.startY, ds.curY);
+      const wPx = Math.abs(ds.curX - ds.startX);
+      const hPx = Math.abs(ds.curY - ds.startY);
+      if (wPx >= 10 && hPx >= 8) {
+        const nx = Math.max(0, Math.min(0.96, (xPx - ds.disp.x) / Math.max(1, ds.disp.w)));
+        const ny = Math.max(0, Math.min(0.96, (yPx - ds.disp.y) / Math.max(1, ds.disp.h)));
+        const nw = Math.max(0.03, Math.min(1 - nx, wPx / Math.max(1, ds.disp.w)));
+        const nh = Math.max(0.02, Math.min(1 - ny, hPx / Math.max(1, ds.disp.h)));
+        addManualBlurRegion({
+          x: Number(nx.toFixed(4)),
+          y: Number(ny.toFixed(4)),
+          w: Number(nw.toFixed(4)),
+          h: Number(nh.toFixed(4))
+        });
+        toggleSubEdDrawMode();
+        toast('✅ Đã tạo vùng làm mờ thủ công mới!');
+      } else {
+        renderSubEdCanvasFrame();
+      }
+    } else {
+      renderSubEdBlurList();
+    }
+  });
+
+  // Click trên thanh timeline để tua nhanh
+  ['subEdTimelineBlurTrack', 'subEdTimelineSubTrack'].forEach((id) => {
+    const lane = document.getElementById(id);
+    if (lane) {
+      lane.addEventListener('click', (ev) => {
+        const r = lane.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+        const dur = Number(video.duration || subEdState.videoInfo?.duration || 0);
+        if (dur > 0) {
+          video.currentTime = ratio * dur;
+          renderSubEdCanvasFrame();
+          renderSubEdTimeline();
+        }
+      });
+    }
+  });
+}
+
+async function renderSubEdFfmpegClip() {
+  const videoPath = ocrVideoPathValue();
+  const video = document.getElementById('subEdVideo');
+  if (!videoPath) {
+    toast('Vui lòng chọn video ở bước 1 trước!', 'warn');
+    return;
+  }
+  const atSec = Math.max(0, Number(video?.currentTime || 0) - 0.5);
+  try {
+    toast('🎞️ Đang kết xuất đoạn preview 4s bằng FFmpeg (Smart Blur + libass)...');
+    const res = await fetch('/api/editor/preview-clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath,
+        atSec,
+        durationSec: 4.0,
+        blurRegions: subEdState.blurRegions,
+        segments: subEdState.segments,
+        subtitleStyle: subEdState.style
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Không thể tạo clip xem thử');
+    playDownloadedVideo(data.clipPath, `Xem thử FFmpeg (${fmtSubEdTime(atSec)})`);
+  } catch (e) {
+    toast('Lỗi tạo clip preview: ' + e.message, 'error');
+  }
+}
+
+/* ---------- EXPORT SRT / ASS & HARDSUB VIDEO (D1, D3, D8, D9) ---------- */
+async function exportSubEdFile(format = 'srt') {
+  const videoPath = ocrVideoPathValue();
+  if (subEdState.segments.length === 0) {
+    toast('Chưa có câu phụ đề nào để xuất file!', 'warn');
+    return;
+  }
+  try {
+    const res = await fetch('/api/editor/export-srt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath,
+        segments: subEdState.segments,
+        subtitleStyle: subEdState.style,
+        format,
+        textField: subEdState.style.textField || 'translatedText'
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Không thể xuất file phụ đề');
+    subEdState.lastExportOutputPath = data.outputPath;
+    const doneActions = document.getElementById('subEdExportDoneActions');
+    if (doneActions) doneActions.style.display = 'flex';
+    toast(`📄 Đã lưu file phụ đề: ${data.fileName} (${data.count} câu)`);
+  } catch (e) {
+    toast('Lỗi xuất phụ đề: ' + e.message, 'error');
+  }
+}
+
+async function startSubEdVideoExport() {
+  const videoPath = ocrVideoPathValue();
+  if (!videoPath) {
+    toast('Vui lòng chọn video ở bước 1 trước khi xuất!', 'warn');
+    return;
+  }
+  const burnSub = document.getElementById('subEdExportBurnSubCheck')?.checked !== false;
+  const applyBlur = document.getElementById('subEdExportApplyBlurCheck')?.checked !== false;
+  const inPlaceForDubbed = document.getElementById('subEdExportInPlaceCheck')?.checked !== false;
+
+  const progBox = document.getElementById('subEdExportProgressBox');
+  const doneActions = document.getElementById('subEdExportDoneActions');
+  const exportBtn = document.getElementById('subEdExportVideoBtn');
+  if (progBox) progBox.style.display = 'block';
+  if (doneActions) doneActions.style.display = 'none';
+  if (exportBtn) exportBtn.disabled = true;
+
+  try {
+    const res = await fetch('/api/editor/export-video', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoPath,
+        blurRegions: applyBlur ? subEdState.blurRegions : [],
+        segments: subEdState.segments,
+        subtitleStyle: subEdState.style,
+        burnSubtitles: burnSub && subEdState.segments.length > 0,
+        inPlaceForDubbed
+      })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Không thể bắt đầu render video');
+
+    if (data.job.status === 'completed' && data.job.reusedExistingFile) {
+      if (exportBtn) exportBtn.disabled = false;
+      subEdState.lastExportOutputPath = data.job.outputPath;
+      const stepEl = document.getElementById('subEdExportStepText');
+      const pctEl = document.getElementById('subEdExportPctText');
+      const fillEl = document.getElementById('subEdExportProgressFill');
+      if (stepEl) stepEl.textContent = data.job.step || 'Đã tái sử dụng file video hoàn chỉnh có sẵn!';
+      if (pctEl) pctEl.textContent = '100%';
+      if (fillEl) fillEl.style.width = '100%';
+      if (doneActions) doneActions.style.display = 'flex';
+      toast(`⚡ Đã tái sử dụng file video hoàn chỉnh có sẵn: ${data.job.outputFileName}`);
+      return;
+    }
+
+    subEdState.activeExportJobId = data.job.jobId;
+    pollSubEdExportJob(data.job.jobId);
+    toast('🎬 Đang ghép phụ đề cứng & Smart Blur vào video (giữ nguyên âm thanh lồng tiếng & FPS gốc)...');
+  } catch (e) {
+    if (exportBtn) exportBtn.disabled = false;
+    toast('Lỗi xuất video: ' + e.message, 'error');
+  }
+}
+
+function pollSubEdExportJob(jobId) {
+  if (subEdState.exportPollTimer) clearInterval(subEdState.exportPollTimer);
+  subEdState.exportPollTimer = setInterval(async () => {
+    try {
+      const res = await fetch(`/api/editor/export-status?jobId=${encodeURIComponent(jobId)}`);
+      const data = await res.json();
+      if (!data.success || !data.job) return;
+      const job = data.job;
+
+      const stepEl = document.getElementById('subEdExportStepText');
+      const pctEl = document.getElementById('subEdExportPctText');
+      const fillEl = document.getElementById('subEdExportProgressFill');
+      const cancelBtn = document.getElementById('subEdCancelExportBtn');
+      const exportBtn = document.getElementById('subEdExportVideoBtn');
+      const doneActions = document.getElementById('subEdExportDoneActions');
+
+      if (stepEl) stepEl.textContent = `${job.step || 'Đang xử lý...'}${job.speedText ? ` (${job.speedText})` : ''}`;
+      if (pctEl) pctEl.textContent = `${job.progress || 0}%`;
+      if (fillEl) fillEl.style.width = `${job.progress || 0}%`;
+
+      if (job.status !== 'running') {
+        clearInterval(subEdState.exportPollTimer);
+        subEdState.exportPollTimer = null;
+        subEdState.activeExportJobId = null;
+        if (cancelBtn) cancelBtn.style.display = 'none';
+        if (exportBtn) exportBtn.disabled = false;
+
+        if (job.status === 'completed') {
+          subEdState.lastExportOutputPath = job.outputPath;
+          if (doneActions) doneActions.style.display = 'flex';
+          toast(`🎉 Xuất video hoàn tất: ${job.outputFileName}`);
+          loadDownloads();
+        } else if (job.status === 'cancelled') {
+          toast('🛑 Đã hủy render và dọn sạch file tạm.', 'warn');
+        } else {
+          toast(`❌ Lỗi xuất video: ${job.error || 'Không xác định'}`, 'error');
+        }
+      } else {
+        if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+      }
+    } catch (_) {}
+  }, 600);
+}
+
+async function cancelSubEdVideoExport() {
+  if (!subEdState.activeExportJobId) return;
+  try {
+    await fetch('/api/editor/export-cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: subEdState.activeExportJobId })
+    });
+    toast('🛑 Đang dừng tiến trình FFmpeg và dọn file tạm...', 'warn');
+  } catch (e) {
+    toast('Lỗi hủy render: ' + e.message, 'error');
+  }
+}
+
+function playLastExportedSubVideo() {
+  if (!subEdState.lastExportOutputPath) return;
+  playDownloadedVideo(subEdState.lastExportOutputPath, 'Video Phụ đề & Smart Blur');
+}
+
+function openLastExportedSubFolder() {
+  if (!subEdState.lastExportOutputPath) return;
+  openFileInFinder(subEdState.lastExportOutputPath);
+}
+
+/* ---------- THAM SỐ OCR NÂNG CAO (GIỮ NGUYÊN TƯƠNG THÍCH) ---------- */
 function renderOcrParams() {
   const form = document.getElementById('ocrParamsForm');
   if (!form || !ocrSettings) return;
@@ -3685,13 +6047,14 @@ function renderOcrParams() {
 function onOcrParamInput(key, raw) {
   const p = OCR_PARAM_UI.find((x) => x.key === key);
   const num = Number(raw);
-  if (!p || !Number.isFinite(num)) return;
+  if (!p || !Number.isFinite(num) || !ocrSettings) return;
   ocrSettings[key] = p.pct ? num / 100 : num;
   const a = document.getElementById(`ocrP_${key}`);
   const b = document.getElementById(`ocrR_${key}`);
   if (a && a.value !== String(raw)) a.value = raw;
   if (b && b.value !== String(raw)) b.value = raw;
-  document.getElementById('ocrParamsStatus').textContent = 'Chưa lưu — nhấn "Xem thử" để kiểm tra với tham số mới.';
+  const st = document.getElementById('ocrParamsStatus');
+  if (st) st.textContent = 'Chưa lưu — nhấn "Xem thử" để kiểm tra với tham số mới.';
   drawOcrOverlay();
 }
 async function saveOcrParams() {
@@ -3700,7 +6063,8 @@ async function saveOcrParams() {
     ocrSettings = d.settings;
     renderOcrParams();
     drawOcrOverlay();
-    document.getElementById('ocrParamsStatus').textContent = '✅ Đã lưu — áp dụng cho lần "Phân đoạn & Dịch" tiếp theo.';
+    const st = document.getElementById('ocrParamsStatus');
+    if (st) st.textContent = '✅ Đã lưu — áp dụng cho lần "Phân đoạn & Dịch" tiếp theo.';
     toast('💾 Đã lưu tham số OCR.');
   }
 }
@@ -3710,38 +6074,53 @@ async function resetOcrParams() {
     ocrSettings = d.settings;
     renderOcrParams();
     drawOcrOverlay();
-    document.getElementById('ocrParamsStatus').textContent = '↩ Đã về mặc định.';
+    const st = document.getElementById('ocrParamsStatus');
+    if (st) st.textContent = '↩ Đã về mặc định.';
   }
 }
 async function runOcrPreview() {
   const videoPath = ocrVideoPathValue();
   if (!videoPath) return toast('Hãy chọn video trước.', 'warn');
   const btn = document.getElementById('ocrPreviewBtn');
-  btn.disabled = true;
-  btn.textContent = '⏳ Đang đọc khung hình...';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang đọc khung hình...';
+  }
   try {
-    const at = Number(document.getElementById('ocrTimeRange').value) || 0;
+    const at = Number(document.getElementById('ocrTimeRange')?.value) || 0;
     const d = await (await fetch('/api/ocr/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoPath, at, settings: ocrSettings, subLang: document.getElementById('ocrSubLangSelect')?.value || 'zh' }) })).json();
     if (!d.success) throw new Error(d.error);
     ocrLastPreview = d.preview;
     const range = document.getElementById('ocrTimeRange');
-    range.max = String(Math.max(1, Math.floor(d.preview.duration)));
-    range.value = String(d.preview.t);
-    document.getElementById('ocrTimeLabel').textContent = fmtOcrTime(d.preview.t);
-    document.getElementById('ocrPreviewImg').src = d.preview.image;
-    document.getElementById('ocrPreviewWrap').style.display = '';
+    if (range) {
+      range.max = String(Math.max(1, Math.floor(d.preview.duration)));
+      range.value = String(d.preview.t);
+    }
+    const lbl = document.getElementById('ocrTimeLabel');
+    if (lbl) lbl.textContent = fmtOcrTime(d.preview.t);
+    const img = document.getElementById('ocrPreviewImg');
+    if (img) img.src = d.preview.image;
+    const wrap = document.getElementById('ocrPreviewWrap');
+    if (wrap) wrap.style.display = '';
+    const emptyHint = document.getElementById('ocrPreviewEmptyHint');
+    if (emptyHint) emptyHint.style.display = 'none';
     drawOcrOverlay();
     const lines = d.preview.lines || [];
-    document.getElementById('ocrPreviewLines').innerHTML = lines.length
-      ? lines.map((l) => `<div style="padding:4px 8px;margin:3px 0;border-radius:6px;border:1px solid ${l.keep ? '#a7f3d0' : '#fecaca'};background:${l.keep ? '#ecfdf5' : '#fef2f2'};">
-          ${l.keep ? '✅ Nhận là phụ đề' : '❌ Bỏ'}: <strong>${escapeHtml(l.text)}</strong> <span style="color:#64748b;">(tin cậy ${Math.round(l.conf * 100)}%)</span>${l.reasons.length ? ` — ${escapeHtml(l.reasons.join('; '))}` : ''}</div>`).join('') +
-        `<div style="color:#64748b;margin-top:4px;">Khi đọc cả video, OCR còn so độ cao các dòng giữa nhiều khung để chỉ giữ đúng hàng phụ đề.</div>`
-      : `<div class="empty-hint" style="padding:8px;">Không thấy dòng chữ nào trong vùng đọc ở thời điểm này. Thử kéo tới đoạn có phụ đề, hoặc mở rộng vùng đọc.</div>`;
+    const linesEl = document.getElementById('ocrPreviewLines');
+    if (linesEl) {
+      linesEl.innerHTML = lines.length
+        ? lines.map((l) => `<div style="padding:4px 8px;margin:3px 0;border-radius:6px;border:1px solid ${l.keep ? '#a7f3d0' : '#fecaca'};background:${l.keep ? '#ecfdf5' : '#fef2f2'};">
+            ${l.keep ? '✅ Nhận là phụ đề' : '❌ Bỏ'}: <strong>${escapeHtml(l.text)}</strong> <span style="color:#64748b;">(tin cậy ${Math.round(l.conf * 100)}%)</span>${l.reasons.length ? ` — ${escapeHtml(l.reasons.join('; '))}` : ''}</div>`).join('') +
+          `<div style="color:#64748b;margin-top:4px;">Khi đọc cả video, OCR còn so độ cao các dòng giữa nhiều khung để chỉ giữ đúng hàng phụ đề.</div>`
+        : `<div class="empty-hint" style="padding:8px;">Không thấy dòng chữ nào trong vùng đọc ở thời điểm này. Thử kéo tới đoạn có phụ đề, hoặc mở rộng vùng đọc.</div>`;
+    }
   } catch (e) {
     toast('Lỗi xem thử OCR: ' + e.message, 'error');
   } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 Xem thử khung hình';
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 Xem thử khung hình';
+    }
   }
 }
 /** Vẽ vùng đọc (xanh dương), giới hạn lệch giữa (nét đứt) và các dòng chữ (xanh lá = nhận, đỏ = bỏ) lên ảnh. */

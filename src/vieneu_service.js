@@ -30,7 +30,10 @@ const pending = new Map();
 let queue = Promise.resolve();
 let idleTimer = null;
 
+const { repairRelocatedVenv } = require('./python_env');
+
 function isSdkInstalled() {
+  repairRelocatedVenv(VENV_DIR);
   return fs.existsSync(PYTHON_BIN) && fs.existsSync(path.join(VENV_DIR, 'lib')) && hasVieneuPackage();
 }
 

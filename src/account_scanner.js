@@ -12,6 +12,12 @@
 const { PLATFORMS, extractUrlFromText, detectPlatform, extractVideoId } = require('./extractors/platforms');
 const { DESKTOP_UA, MOBILE_UA, runWebKitSniffer, resolveRedirect } = require('./extractors/custom_parsers');
 const { startRealDownload, activeDownloads } = require('./extractors/index');
+const {
+  buildEffectiveBilibiliCookieHeader,
+  verifyCookieSession: verifyBilibiliCookieSession,
+  fetchSpaceArcPageViaWbi,
+  clearWbiCache: clearBilibiliWbiCache
+} = require('./extractors/bilibili_engine');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { getYtDlpPath, createTempCookieFile } = require('./extractors/ytdlp_engine');
@@ -27,7 +33,7 @@ const PLATFORM_COOKIE_RULES = {
     commonKeys: ['ttwid', 'odin_tt', 'passport_csrf_token', 's_v_web_id', 'msToken']
   },
   bilibili: {
-    allowedDomains: ['bilibili.com', 'bilivideo.com'],
+    allowedDomains: ['bilibili.com', 'bilivideo.com', 'bilivideo.cn', 'b23.tv', 'hdslb.com', 'biliapi.net'],
     authSessionKeys: ['SESSDATA', 'DedeUserID', 'bili_jct'],
     commonKeys: ['buvid3', 'buvid4', 'b_nut']
   },
@@ -37,7 +43,7 @@ const PLATFORM_COOKIE_RULES = {
     commonKeys: ['did', 'didv', 'clientid']
   },
   xiaohongshu: {
-    allowedDomains: ['xiaohongshu.com', 'xhscdn.com'],
+    allowedDomains: ['xiaohongshu.com', 'rednote.com', 'xhscdn.com'],
     authSessionKeys: ['web_session', 'a1', 'webId'],
     commonKeys: ['xsecappid', 'gid']
   }
@@ -389,7 +395,7 @@ function detectAccountPlatformAndId(rawInput, platformOverride = 'auto') {
       platformId = 'douyin';
     } else if (lower.includes('kuaishou.com')) {
       platformId = 'kuaishou';
-    } else if (lower.includes('xiaohongshu.com') || lower.includes('xhslink.com')) {
+    } else if (lower.includes('xiaohongshu.com') || lower.includes('rednote.com') || lower.includes('xhslink.com')) {
       platformId = 'xiaohongshu';
     } else {
       const detected = detectPlatform(trimmed);
@@ -905,13 +911,14 @@ async function previewAccountTarget({
     } catch (_) {}
   }
 
-  // 1. Lấy thông tin hồ sơ thực tế trên Bilibili
+  // 1. Lấy thông tin hồ sơ thực tế trên Bilibili (tự cấp guest buvid3/buvid4 chống HTTP 412 + xác minh Cookie thật qua /nav)
   if (parsed.platformId === 'bilibili' && process.env.OFFLINE_TEST_MODE !== '1') {
     try {
+      const effectiveBiliCk = await buildEffectiveBilibiliCookieHeader('https://api.bilibili.com/', effectiveCookie);
       const biliHeaders = {
         'User-Agent': DESKTOP_UA,
         Referer: 'https://space.bilibili.com/',
-        ...(effectiveCookie ? { Cookie: effectiveCookie } : {})
+        ...(effectiveBiliCk ? { Cookie: effectiveBiliCk } : {})
       };
 
       if (parsed.isSearchByKeyword && !/^\d+$/.test(accountId || '')) {
@@ -954,11 +961,14 @@ async function previewAccountTarget({
           videoCount = j.data.archive_count ?? 0;
           followerText = `${followerCount} người theo dõi • ${videoCount} video`;
           profileIdentified = true;
-          if (effectiveCookie && cookieValidation.hasAuthSessionKey) {
-            authVerified = true;
-            authMessage = 'Đã xác thực phiên Bilibili và nhận diện hồ sơ UP chủ thành công.';
-          }
         }
+      }
+
+      if (effectiveCookie) {
+        clearBilibiliWbiCache();
+        const ver = await verifyBilibiliCookieSession(effectiveCookie);
+        authVerified = Boolean(ver.isLogin);
+        authMessage = ver.verifyMessage || authMessage;
       }
     } catch (err) {
       authMessage = `Chưa lấy được thông tin hồ sơ Bilibili: ${redactSensitiveText(err.message)}`;
@@ -1222,20 +1232,30 @@ async function fetchBilibiliAccountPage({ accountId, accountName, page = 1, page
   }
   const safeBiliCookie = isCookieAllowedForUrl('https://api.bilibili.com/', 'bilibili') ? cookie : '';
 
-  log(`Trang ${page}: liệt kê video tải lên qua yt-dlp${safeBiliCookie ? ' (có Cookie người dùng)' : ' (không Cookie)'}...`);
-  const up = await fetchBilibiliUploadsViaYtDlp({ accountId, page, pageSize, cookie: safeBiliCookie, onProc, signal });
-  if (up.ok) {
-    items.push(...up.items.map((it) => ({ ...it, author: resolvedAccountName })));
-    hasMore = up.hasMore;
-    log(`Trang ${page}: nhận ${up.items.length} video tải lên.`);
+  // 1) Ưu tiên WBI Space API (/x/space/wbi/arc/search) — nhanh, trả sẵn tiêu đề/thời lượng/lượt xem/ảnh bìa
+  log(`Trang ${page}: gọi WBI Space API${safeBiliCookie ? ' (có Cookie + tự bổ sung buvid3)' : ' (khách + guest buvid3)'}...`);
+  const wbiRes = await fetchSpaceArcPageViaWbi({ mid: accountId, page, pageSize, cookie: safeBiliCookie, signal });
+  if (wbiRes.ok && wbiRes.items.length > 0) {
+    items.push(...wbiRes.items.map((it) => ({ ...it, author: resolvedAccountName })));
+    hasMore = wbiRes.hasMore;
+    log(`Trang ${page}: nhận ${wbiRes.items.length} video qua WBI Space API.`);
   } else {
-    errors.push(up.error);
-    log(`Trang ${page}: lỗi liệt kê video tải lên — ${up.error}`);
+    log(`Trang ${page}: WBI Space API chưa trả danh sách (${wbiRes.code || 'err'}: ${wbiRes.message || 'trống'}), chuyển sang yt-dlp...`);
+    const up = await fetchBilibiliUploadsViaYtDlp({ accountId, page, pageSize, cookie: safeBiliCookie, onProc, signal });
+    if (up.ok) {
+      items.push(...up.items.map((it) => ({ ...it, author: resolvedAccountName })));
+      hasMore = up.hasMore;
+      log(`Trang ${page}: nhận ${up.items.length} video tải lên qua yt-dlp.`);
+    } else {
+      errors.push(up.error);
+      log(`Trang ${page}: lỗi liệt kê video tải lên — ${up.error}`);
+    }
   }
 
-  // Bổ sung tiêu đề/thời lượng/lượt xem từ API thông tin video công khai (giới hạn 3 luồng song song)
+  // Bổ sung tiêu đề/thời lượng/lượt xem từ API thông tin video công khai (giới hạn 3 luồng song song, kèm guest buvid3)
   const needInfo = items.filter((it) => !it.title || it.title.startsWith('Bilibili ') || !it.duration);
   if (needInfo.length > 0) {
+    const viewCookie = await buildEffectiveBilibiliCookieHeader('https://api.bilibili.com/', safeBiliCookie);
     log(`Đọc thông tin chi tiết ${needInfo.length} video (API công khai, 3 luồng)...`);
     let failed = 0;
     let cursor = 0;
@@ -1246,7 +1266,7 @@ async function fetchBilibiliAccountPage({ accountId, accountName, page = 1, page
         const it = needInfo[cursor++];
         try {
           const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(it.videoId)}`, {
-            headers: { 'User-Agent': DESKTOP_UA, Referer: `https://www.bilibili.com/video/${it.videoId}`, ...(safeBiliCookie ? { Cookie: safeBiliCookie } : {}) },
+            headers: { 'User-Agent': DESKTOP_UA, Referer: `https://www.bilibili.com/video/${it.videoId}`, ...(viewCookie ? { Cookie: viewCookie } : {}) },
             signal: signal || AbortSignal.timeout(10000)
           });
           const j = await readJsonResponse(res, 'Bilibili video info');

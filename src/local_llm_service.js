@@ -136,8 +136,13 @@ function missingVcRuntime() {
 // Đã gặp crash do driver GPU/Vulkan → chạy CPU cho các lần sau trong phiên này
 let llamaCpuOnly = false;
 
+const { repairRelocatedVenv } = require('./python_env');
+
 function isRuntimeInstalled() {
-  if (BACKEND === 'mlx') return fs.existsSync(PYTHON_BIN) && fs.existsSync(path.join(VENV_DIR, 'lib'));
+  if (BACKEND === 'mlx') {
+    repairRelocatedVenv(VENV_DIR);
+    return fs.existsSync(PYTHON_BIN) && fs.existsSync(path.join(VENV_DIR, 'lib'));
+  }
   if (BACKEND === 'llamacpp') return fs.existsSync(serverBinPath()) && fs.existsSync(CORE_PYTHON) && missingVcRuntime().length === 0;
   return false;
 }

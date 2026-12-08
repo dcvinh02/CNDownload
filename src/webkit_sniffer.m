@@ -94,18 +94,34 @@
     "           lower.endsWith('.webp') || lower.endsWith('.avif') || lower.endsWith('.gif') ||\n"
     "           lower.endsWith('.svg') || lower.endsWith('.js') || lower.endsWith('.css') || lower.endsWith('.woff2');\n"
     "  }\n"
+    "  function isTrackingOrPlaceholder(u) {\n"
+    "    try {\n"
+    "      const p = new URL(u);\n"
+    "      const h = p.hostname.toLowerCase();\n"
+    "      const pn = p.pathname.toLowerCase();\n"
+    "      if (/(^|\\.)(trace|htrace|beacon|log|logs|stat|stats|report|analytics|mcs|adsmind|gdtimg|vgdt)\\./.test(h)) return true;\n"
+    "      if (/bosskv|ads_svp_video|\\/(?:kv|beacon|report|log)(?:$|\\/)/.test(pn)) return true;\n"
+    "      if (/\\/(?:error|loading|placeholder|default)[-_]?\\w{0,8}\\.mp4$/.test(pn)) return true;\n"
+    "      if (h.includes('douyinstatic') || u.includes('hdslb.com/bfs/static/')) return true;\n"
+    "      return false;\n"
+    "    } catch(e) { return true; }\n"
+    "  }\n"
     "  function isVideoStreamUrl(u) {\n"
-    "    if (!u || !u.startsWith('http') || u.startsWith('blob:') || isImageOrStatic(u)) return false;\n"
+    "    if (!u || !u.startsWith('http') || u.startsWith('blob:') || isImageOrStatic(u) || isTrackingOrPlaceholder(u)) return false;\n"
     "    const lower = u.toLowerCase();\n"
-    "    return lower.includes('.mp4') || lower.includes('.m3u8') || lower.includes('mime_type=video') ||\n"
-    "           lower.includes('aweme/v1/play') || (lower.includes('xhscdn.com') && lower.includes('stream'));\n"
+    "    const pathOnly = lower.split('?')[0];\n"
+    "    return /\\.(mp4|m3u8|flv)(?:$|\\b)/.test(pathOnly) || lower.includes('mime_type=video') ||\n"
+    "           lower.includes('aweme/v1/play') || (lower.includes('xhscdn.com') && lower.includes('stream')) ||\n"
+    "           lower.includes('capcutvod.com/');\n"
     "  }\n"
     "  function isRelevantUrl(u) {\n"
     "    if (!u) return false;\n"
     "    const l = u.toLowerCase();\n"
     "    return l.includes('aweme/detail') || l.includes('aweme/post') || l.includes('aweme/favorite') ||\n"
     "           l.includes('user/profile') || l.includes('user/info') || l.includes('web/api/v2/aweme') ||\n"
-    "           l.includes('graphql') || l.includes('playurl') || l.includes('player/video') || l.includes('user_posted');\n"
+    "           l.includes('graphql') || l.includes('playurl') || l.includes('player/video') || l.includes('user_posted') ||\n"
+    "           l.includes('getvinfo') || l.includes('proxyhttp') || l.includes('getsource') || l.includes('mtop.youku') ||\n"
+    "           l.includes('cache.video.iqiyi') || l.includes('cache.m.iqiyi') || l.includes('item/detail') || l.includes('template/detail');\n"
     "  }\n"
     "  function hasMediaOrProfilePayload(text) {\n"
     "    if (!text || text.length < 20) return false;\n"
@@ -116,7 +132,8 @@
     "           text.includes('\"sec_uid\"') || text.includes('\"aweme_count\"') || text.includes('\"nickname\"') ||\n"
     "           text.includes('adaptationSet') || text.includes('originVideoKey') || text.includes('masterUrl') ||\n"
     "           text.includes('video_download') || text.includes('video_url') || text.includes('vlist') ||\n"
-    "           text.includes('note_list') || text.includes('\"notes\"');\n"
+    "           text.includes('note_list') || text.includes('\"notes\"') || text.includes('videoResource') ||\n"
+    "           text.includes('video_list') || text.includes('stream_domain') || text.includes('.m3u8') || text.includes('vinfo');\n"
     "  }\n"
     "  const origOpen = XMLHttpRequest.prototype.open;\n"
     "  const origSend = XMLHttpRequest.prototype.send;\n"
@@ -242,7 +259,9 @@
         startLoad();
     }
 
-    int timeoutSec = self.isProfileMode ? (int)(12 + self.maxScrollCount * 2) : 8;
+    NSString *timeoutEnv = [[NSProcessInfo processInfo] environment][@"SNIFFER_TIMEOUT_SEC"];
+    int customTimeout = timeoutEnv ? MAX(4, MIN(25, [timeoutEnv intValue])) : 8;
+    int timeoutSec = self.isProfileMode ? (int)(12 + self.maxScrollCount * 2) : customTimeout;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!self.finished) {
             self.finished = YES;

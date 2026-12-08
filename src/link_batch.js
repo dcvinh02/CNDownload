@@ -68,11 +68,11 @@ async function runItem(b, it) {
     b.nextAnalyzeAt = Math.max(Date.now(), b.nextAnalyzeAt) + ANALYZE_GAP_MS;
     if (wait > 0) await sleep(wait);
     if (b.cancelled) return;
-    const analysis = await analyzeVideo({ rawInput: it.url });
+    const analysis = await analyzeVideo({ rawInput: it.url, cookie: b.cookie || '' });
     if (b.cancelled) return;
     it.platformName = analysis.platformName || it.platformName;
     it.title = (analysis.data && analysis.data.title) || it.title;
-    const res = await downloadFromLink({ url: it.url, outputFormat: b.outputFormat, analysis });
+    const res = await downloadFromLink({ url: it.url, outputFormat: b.outputFormat, cookie: b.cookie || '', analysis });
     it.quality = (res.chosen && (res.chosen.quality || res.chosen.label)) || 'Mặc định';
     it.jobId = res.job && res.job.jobId;
     it.status = 'downloading';
@@ -102,7 +102,7 @@ async function runItem(b, it) {
   }
 }
 
-function startLinkBatch({ text = '', links = null, outputFormat = 'mp4', concurrency = 2 } = {}) {
+function startLinkBatch({ text = '', links = null, outputFormat = 'mp4', concurrency = 2, cookie = '' } = {}) {
   const urls = Array.isArray(links) && links.length ? extractAllUrls(links.join('\n')) : extractAllUrls(text);
   if (urls.length === 0) throw new Error('Không tìm thấy link video nào (link phải bắt đầu bằng http:// hoặc https://).');
   if (urls.length > MAX_LINKS) throw new Error(`Tối đa ${MAX_LINKS} link mỗi lần (đang có ${urls.length}).`);
@@ -112,6 +112,7 @@ function startLinkBatch({ text = '', links = null, outputFormat = 'mp4', concurr
     status: 'running',
     outputFormat: String(outputFormat || 'mp4').toLowerCase(),
     concurrency: Math.min(3, Math.max(1, Number(concurrency) || 2)),
+    cookie: String(cookie || '').trim(),
     cancelled: false,
     nextAnalyzeAt: 0,
     startedAt: new Date().toISOString(),

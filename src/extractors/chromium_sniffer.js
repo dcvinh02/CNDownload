@@ -52,24 +52,41 @@ const HOOK_JS = `(function() {
     const lower = u.split('?')[0].toLowerCase();
     return /\\.(jpg|jpeg|png|webp|avif|gif|svg|js|css|woff2)$/.test(lower);
   }
+  function isTrackingOrPlaceholder(u) {
+    try {
+      const p = new URL(u);
+      const h = p.hostname.toLowerCase();
+      const pn = p.pathname.toLowerCase();
+      if (/(^|\\.)(trace|htrace|beacon|log|logs|stat|stats|report|analytics|mcs|adsmind|gdtimg|vgdt)\\./.test(h)) return true;
+      if (/bosskv|ads_svp_video|\\/(?:kv|beacon|report|log)(?:$|\\/)/.test(pn)) return true;
+      if (/\\/(?:error|loading|placeholder|default)[-_]?\\w{0,8}\\.mp4$/.test(pn)) return true;
+      if (h.includes('douyinstatic') || u.includes('hdslb.com/bfs/static/')) return true;
+      return false;
+    } catch (e) { return true; }
+  }
   function isVideoStreamUrl(u) {
-    if (!u || !u.startsWith('http') || u.startsWith('blob:') || isImageOrStatic(u)) return false;
+    if (!u || !u.startsWith('http') || u.startsWith('blob:') || isImageOrStatic(u) || isTrackingOrPlaceholder(u)) return false;
     const lower = u.toLowerCase();
-    return lower.includes('.mp4') || lower.includes('.m3u8') || lower.includes('mime_type=video') ||
-      lower.includes('aweme/v1/play') || (lower.includes('xhscdn.com') && lower.includes('stream'));
+    const pathOnly = lower.split('?')[0];
+    return /\\.(mp4|m3u8|flv)(?:$|\\b)/.test(pathOnly) || lower.includes('mime_type=video') ||
+      lower.includes('aweme/v1/play') || (lower.includes('xhscdn.com') && lower.includes('stream')) ||
+      lower.includes('capcutvod.com/');
   }
   function isRelevantUrl(u) {
     if (!u) return false;
     const l = u.toLowerCase();
     return l.includes('aweme/detail') || l.includes('aweme/post') || l.includes('aweme/favorite') ||
       l.includes('user/profile') || l.includes('user/info') || l.includes('web/api/v2/aweme') ||
-      l.includes('graphql') || l.includes('playurl') || l.includes('player/video') || l.includes('user_posted');
+      l.includes('graphql') || l.includes('playurl') || l.includes('player/video') || l.includes('user_posted') ||
+      l.includes('getvinfo') || l.includes('proxyhttp') || l.includes('getsource') || l.includes('mtop.youku') ||
+      l.includes('cache.video.iqiyi') || l.includes('cache.m.iqiyi') || l.includes('item/detail') || l.includes('template/detail');
   }
   function hasMediaOrProfilePayload(text) {
     if (!text || text.length < 20) return false;
     return ['aweme_detail','aweme_list','play_addr','photoUrl','mp4Url','mainMvUrls','visionVideoDetail',
       'visionProfilePhotoList','visionProfile','user_profile','userInfo','"sec_uid"','"aweme_count"','"nickname"',
-      'adaptationSet','originVideoKey','masterUrl','video_download','video_url','vlist','note_list','"notes"']
+      'adaptationSet','originVideoKey','masterUrl','video_download','video_url','vlist','note_list','"notes"',
+      'videoResource','video_list','stream_domain','".m3u8','.m3u8','vinfo']
       .some((k) => text.includes(k));
   }
   const origOpen = XMLHttpRequest.prototype.open;

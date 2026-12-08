@@ -2023,19 +2023,52 @@ async function mixDubTrackWithVideo(inputVideoPath, dubTimelineWav, outputVideoP
       `[1:a]aresample=${DUB_SAMPLE_RATE},aformat=sample_fmts=fltp,${MONO_TO_STEREO},volume=${dubVol.toFixed(4)}[dub];` +
       `[origv][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,` +
       `alimiter=limit=0.966:level=0:latency=1[outa]`;
-    args = ['-y', '-i', inputVideoPath, '-i', dubTimelineWav, '-i', envPath];
-    if (overrideOrig) args.push('-i', overrideOrig);
-    args.push('-filter_complex', filterComplex);
+    args = ['-y', '-i', path.resolve(inputVideoPath), '-i', path.resolve(dubTimelineWav), '-i', path.resolve(envPath)];
+    if (overrideOrig) args.push('-i', path.resolve(overrideOrig));
   } else {
     filterComplex =
       `[1:a]aresample=${DUB_SAMPLE_RATE},aformat=sample_fmts=fltp,${MONO_TO_STEREO},volume=${dubVol.toFixed(4)},` +
       `atrim=0:${totalDuration.toFixed(3)},alimiter=limit=0.966:level=0:latency=1[outa]`;
-    args = ['-y', '-i', inputVideoPath, '-i', dubTimelineWav, '-filter_complex', filterComplex];
+    args = ['-y', '-i', path.resolve(inputVideoPath), '-i', path.resolve(dubTimelineWav)];
   }
-  args.push('-map', '0:v:0', '-map', '[outa]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', String(DUB_SAMPLE_RATE), '-movflags', '+faststart', outputVideoPath);
+
+  let videoMapPad = '0:v:0';
+  let useVideoEncode = false;
+  if ((Array.isArray(opts.blurRegions) && opts.blurRegions.some((r) => r && r.enabled !== false)) || opts.burnSubtitles) {
+    const sbe = require('./subtitle_blur_engine');
+    const vDetails = await sbe.probeVideoDetails(inputVideoPath);
+    const vw = vDetails.width || 1280;
+    const vh = vDetails.height || 720;
+    let assFileName = null;
+    if (opts.burnSubtitles && Array.isArray(opts.segments) && opts.segments.length > 0) {
+      assFileName = 'dub_subtitles.ass';
+      const assText = sbe.generateAssContent(opts.segments, opts.subtitleStyle || {}, vw, vh);
+      fs.writeFileSync(path.join(tempDir, assFileName), assText, 'utf8');
+    }
+    const vfg = sbe.buildBlurAndSubtitleFilterGraph({
+      blurRegions: opts.blurRegions || [],
+      videoWidth: vw,
+      videoHeight: vh,
+      totalDuration,
+      assFileName
+    });
+    if (vfg) {
+      filterComplex = `${vfg.filterComplex};${filterComplex}`;
+      videoMapPad = vfg.outputPad;
+      useVideoEncode = true;
+    }
+  }
+
+  args.push('-filter_complex', filterComplex, '-map', videoMapPad, '-map', '[outa]');
+  if (useVideoEncode) {
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p');
+  } else {
+    args.push('-c:v', 'copy');
+  }
+  args.push('-c:a', 'aac', '-b:a', '192k', '-ar', String(DUB_SAMPLE_RATE), '-movflags', '+faststart', path.resolve(outputVideoPath));
 
   await new Promise((resolve, reject) => {
-    const proc = spawn(ffmpegBin, args);
+    const proc = spawn(ffmpegBin, args, { cwd: tempDir, windowsHide: true });
     if (typeof trackProc === 'function') trackProc(proc);
     let stderr = '';
     proc.stderr.on('data', (d) => {
@@ -2216,39 +2249,118 @@ async function extractAndPrepareSegments(videoPathOrOpts, targetLang = 'vi', cus
       if (transcriptSource === 'ocr_en' && !enReady) {
         throw new Error('Chưa có model đọc phụ đề tiếng Anh — vào 🧰 Công cụ, bấm "Tải & Cài lại" mục "Đọc phụ đề trong hình (OCR)" (thêm ~7,6 MB).');
       }
-      const ocrParams = JSON.stringify(require('./ocr_settings').loadOcrSettings());
+      const ocrParamsObj = require('./ocr_settings').loadOcrSettings();
+      const ocrParams = JSON.stringify(ocrParamsObj);
       const LANG_LABEL = { zh: 'chữ Trung', en: 'tiếng Anh' };
+      const getSharedOcrCacheFile = (vPath, lg) => {
+        try {
+          const cfgDir = process.env.CN_AI_CONFIG_DIR || path.join(PROJECT_ROOT, 'config');
+          const real = fs.realpathSync(vPath);
+          const st = fs.statSync(real);
+          const key = crypto
+            .createHash('sha1')
+            .update(
+              JSON.stringify({
+                v: 'ocr-blur-v1',
+                real,
+                size: st.size,
+                mtime: Math.round(st.mtimeMs),
+                subLang: lg === 'en' ? 'en' : 'zh',
+                ocrParams: { ...ocrParamsObj, fps: Number(ocrParamsObj.fps) },
+                padX: 0.025,
+                padY: 0.014
+              })
+            )
+            .digest('hex');
+          return path.join(cfgDir, 'ocr_blur_cache', `${key}.json`);
+        } catch (_) {
+          return null;
+        }
+      };
       let subLang = transcriptSource === 'ocr' ? 'zh' : transcriptSource === 'ocr_en' ? 'en' : null;
       if (!subLang && ocrReady) {
-        // Tự động: thử phụ đề chữ Trung trước, không có thì thử phụ đề tiếng Anh. Video tiếng Anh: chỉ thử phụ đề tiếng Anh.
+        // Kiểm tra xem đã có cache OCR từ lần quét trước chưa để tránh probe lại
         const order = (inputLang === 'en' ? ['en'] : ['zh', 'en']).filter((lg) => lg === 'zh' || enReady);
         for (const lg of order) {
-          onStepChange(2, `Đang kiểm tra video có phụ đề ${LANG_LABEL[lg]} in sẵn không (OCR nhanh 24 khung hình)...`);
-          const pr = await runLocalAiWorker(['ocr_subtitles', '--video', videoPath, '--models', OCR_MODELS_DIR, '--ffmpeg', getFfmpegBin(), '--mode', 'probe', '--samples', '24', '--params', ocrParams, '--sub-lang', lg], trackProc, 180000);
-          if (pr && pr.ok) {
-            log(pr.hasSubtitles ? 'ok' : 'info', `Kiểm tra phụ đề ${LANG_LABEL[lg]}: ${Math.round((pr.ratio || 0) * 100)}% khung có chữ ở vùng phụ đề, ${pr.distinct || 0} câu khác nhau → ${pr.hasSubtitles ? 'DÙNG OCR (đọc phụ đề)' : 'không có'}.`);
-            if (pr.hasSubtitles) {
-              subLang = lg;
-              break;
+          const cFile = getSharedOcrCacheFile(videoPath, lg);
+          if (cFile && fs.existsSync(cFile)) {
+            try {
+              const cachedOcr = JSON.parse(fs.readFileSync(cFile, 'utf8'));
+              if (cachedOcr && cachedOcr.ok && Array.isArray(cachedOcr.segments) && cachedOcr.segments.length >= 3) {
+                subLang = lg;
+                log('ok', `Phát hiện Cache OCR ${LANG_LABEL[lg]} đã có sẵn (${cachedOcr.segments.length} câu, ${(cachedOcr.regions || []).length} vùng blur) → TÁI SỬ DỤNG NGAY.`);
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+        if (!subLang) {
+          // Tự động: thử phụ đề chữ Trung trước, không có thì thử phụ đề tiếng Anh. Video tiếng Anh: chỉ thử phụ đề tiếng Anh.
+          for (const lg of order) {
+            onStepChange(2, `Đang kiểm tra video có phụ đề ${LANG_LABEL[lg]} in sẵn không (OCR nhanh 24 khung hình)...`);
+            const pr = await runLocalAiWorker(['ocr_subtitles', '--video', videoPath, '--models', OCR_MODELS_DIR, '--ffmpeg', getFfmpegBin(), '--mode', 'probe', '--samples', '24', '--params', ocrParams, '--sub-lang', lg], trackProc, 180000);
+            if (pr && pr.ok) {
+              log(pr.hasSubtitles ? 'ok' : 'info', `Kiểm tra phụ đề ${LANG_LABEL[lg]}: ${Math.round((pr.ratio || 0) * 100)}% khung có chữ ở vùng phụ đề, ${pr.distinct || 0} câu khác nhau → ${pr.hasSubtitles ? 'DÙNG OCR (đọc phụ đề)' : 'không có'}.`);
+              if (pr.hasSubtitles) {
+                subLang = lg;
+                break;
+              }
+            } else {
+              log('warn', `Không kiểm tra được phụ đề ${LANG_LABEL[lg]} (${(pr && pr.error) || 'lỗi'}).`);
             }
-          } else {
-            log('warn', `Không kiểm tra được phụ đề ${LANG_LABEL[lg]} (${(pr && pr.error) || 'lỗi'}).`);
           }
         }
         if (!subLang) log('info', 'Không có phụ đề in sẵn → nghe giọng nói.');
       }
       if (subLang) {
-        onStepChange(2, `Bước 2/5: Đang đọc phụ đề ${LANG_LABEL[subLang]} trong hình (OCR PP-OCRv4)...`);
-        log('info', `Bước 2: đọc phụ đề ${LANG_LABEL[subLang]} trong hình bằng OCR (chỉ vùng phụ đề, bỏ chữ đứng yên/logo).`);
-        const ocrRes = await runLocalAiWorker(
-          ['ocr_subtitles', '--video', videoPath, '--models', OCR_MODELS_DIR, '--ffmpeg', getFfmpegBin(), '--mode', 'extract', '--params', ocrParams, '--sub-lang', subLang],
-          trackProc,
-          Math.max(300000, Math.round(mediaInfo.duration * 2000) + 120000),
-          null,
-          (p) => {
-            if (p && p.stage === 'ocr' && p.total > 0) onSubProgress(2, p.pos, p.total);
+        let ocrRes = null;
+        const cacheFile = getSharedOcrCacheFile(videoPath, subLang);
+        if (cacheFile && fs.existsSync(cacheFile)) {
+          try {
+            const parsedCache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+            if (parsedCache && parsedCache.ok && Array.isArray(parsedCache.segments) && parsedCache.segments.length >= 3) {
+              ocrRes = parsedCache;
+              onStepChange(2, `Bước 2/5: Đã nạp ${parsedCache.segments.length} câu phụ đề ${LANG_LABEL[subLang]} & vùng blur từ Cache OCR!`);
+              log('ok', `Bước 2: Tái sử dụng Cache OCR (${parsedCache.segments.length} câu phụ đề, ${(parsedCache.regions || []).length} vùng blur) — không cần quét lại khung hình.`);
+            }
+          } catch (_) {}
+        }
+        if (!ocrRes) {
+          onStepChange(2, `Bước 2/5: Đang đọc phụ đề ${LANG_LABEL[subLang]} trong hình (OCR PP-OCRv4)...`);
+          log('info', `Bước 2: đọc phụ đề ${LANG_LABEL[subLang]} trong hình bằng OCR (chỉ vùng phụ đề, bỏ chữ đứng yên/logo).`);
+          ocrRes = await runLocalAiWorker(
+            ['ocr_subtitles', '--video', videoPath, '--models', OCR_MODELS_DIR, '--ffmpeg', getFfmpegBin(), '--mode', 'extract', '--params', ocrParams, '--sub-lang', subLang],
+            trackProc,
+            Math.max(300000, Math.round(mediaInfo.duration * 2000) + 120000),
+            null,
+            (p) => {
+              if (p && p.stage === 'ocr' && p.total > 0) onSubProgress(2, p.pos, p.total);
+            }
+          );
+          if (ocrRes && ocrRes.ok && cacheFile) {
+            try {
+              fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+              fs.writeFileSync(
+                cacheFile,
+                JSON.stringify(
+                  {
+                    ok: true,
+                    videoWidth: ocrRes.videoWidth || 1280,
+                    videoHeight: ocrRes.videoHeight || 720,
+                    totalDuration: ocrRes.totalDuration || mediaInfo.duration || 0,
+                    framesRead: ocrRes.framesRead || 0,
+                    regions: Array.isArray(ocrRes.regions) ? ocrRes.regions : [],
+                    segments: Array.isArray(ocrRes.segments) ? ocrRes.segments : [],
+                    cachedAt: new Date().toISOString()
+                  },
+                  null,
+                  2
+                ),
+                'utf8'
+              );
+            } catch (_) {}
           }
-        );
+        }
         const ocrSegs = ocrRes && ocrRes.ok ? sanitizeSegments(ocrRes.segments).map((x) => ({ ...x, translatedText: '' })) : [];
         if (ocrSegs.length >= 3) {
           asr = {
@@ -2259,10 +2371,11 @@ async function extractAndPrepareSegments(videoPathOrOpts, targetLang = 'vi', cus
             speakerCount: 1,
             diarization: { ok: false, skipped: true },
             transcriptSource: 'ocr',
+            ocrRegions: Array.isArray(ocrRes.regions) ? ocrRes.regions : [],
             segments: ocrSegs
           };
           if (ckpt) ckpt.asr = asr;
-          log('ok', `Bước 2: OCR đọc được ${ocrSegs.length} câu phụ đề ${LANG_LABEL[subLang]} (${ocrRes.framesRead} khung hình).`);
+          log('ok', `Bước 2: OCR đọc được ${ocrSegs.length} câu phụ đề ${LANG_LABEL[subLang]} (${ocrRes.framesRead || 0} khung hình, ${(asr.ocrRegions || []).length} vùng blur).`);
         } else if (transcriptSource === 'ocr' || transcriptSource === 'ocr_en') {
           throw new Error((ocrRes && ocrRes.error) || `OCR không đọc được phụ đề ${LANG_LABEL[subLang]} trong video này. Hãy chọn nguồn "Nghe giọng nói".`);
         } else {
@@ -2462,6 +2575,7 @@ async function extractAndPrepareSegments(videoPathOrOpts, targetLang = 'vi', cus
       diarization: asr.diarization,
       inputLang,
       englishModule: Boolean(asr.englishModule),
+      ocrRegions: Array.isArray(asr.ocrRegions) ? asr.ocrRegions : [],
       segments
     };
   } finally {
@@ -2504,7 +2618,10 @@ function startDubbingJob({
   removeOriginalVoice = true,
   source = 'download',
   inputLang = 'auto',
-  transcriptSource = 'auto'
+  transcriptSource = 'auto',
+  blurRegions = null,
+  subtitleStyle = null,
+  burnSubtitles = false
 }) {
   if (!videoPath || !fs.existsSync(videoPath)) {
     throw new Error('Không tìm thấy file video gốc để lồng tiếng.');
@@ -2739,10 +2856,13 @@ function startDubbingJob({
         const finalWav = await applySegmentTempo(segWavs[i], sch.tempo, path.join(tempDir, `seg_${i}_fit.wav`), trackProc);
         const finalSec = wavDurationSec(finalWav);
         const seg = segments[i];
+        seg.originalStartSec = Number(seg.startSec);
+        seg.originalEndSec = Number(seg.endSec);
         seg.tempoRatio = sch.tempo;
         seg.audioDuration = Number(finalSec.toFixed(3));
         seg.naturalDuration = Number(naturals[i].toFixed(3));
-        seg.placedStartSec = sch.placedStartSec;
+        seg.placedStartSec = Number(sch.placedStartSec.toFixed(3));
+        seg.placedEndSec = Number((sch.placedStartSec + finalSec).toFixed(3));
         seg.delaySec = sch.delaySec;
         placed.push({ wavPath: finalWav, placedStartSec: sch.placedStartSec, finalSec });
       }
@@ -2840,7 +2960,11 @@ function startDubbingJob({
         speechWindows,
         totalDuration: prepared.totalDuration,
         tempDir,
-        trackProc
+        trackProc,
+        blurRegions,
+        subtitleStyle,
+        burnSubtitles: Boolean(burnSubtitles),
+        segments
       });
 
       jobState.progress = 95;
@@ -2859,13 +2983,25 @@ function startDubbingJob({
 
       const metaPath = `${outVideoPath}.dubbing.metadata.json`;
       const voicePublic = { ...jobState.voice };
+      let srcStat = null;
+      let outStatEarly = null;
+      try {
+        srcStat = fs.statSync(videoPath);
+      } catch (_) {}
+      try {
+        outStatEarly = fs.statSync(outVideoPath);
+      } catch (_) {}
+      const ocrRegionsSaved = Array.isArray(prepared.ocrRegions) ? prepared.ocrRegions : [];
+      jobState.ocrRegions = ocrRegionsSaved;
       fs.writeFileSync(
         metaPath,
         JSON.stringify(
           {
             jobId,
             sourceVideo: videoPath,
+            sourceFingerprint: srcStat ? { size: srcStat.size, mtimeMs: Math.round(srcStat.mtimeMs) } : null,
             outputVideo: outVideoPath,
+            outputFingerprint: outStatEarly ? { size: outStatEarly.size, mtimeMs: Math.round(outStatEarly.mtimeMs) } : null,
             outputSrt: outSrtPath,
             sourceLang: prepared.sourceLang,
             targetLang: jobState.targetLang,
@@ -2883,6 +3019,7 @@ function startDubbingJob({
             warnings: jobState.warnings,
             createdAt: new Date().toISOString(),
             verification: verify,
+            ocrRegions: ocrRegionsSaved,
             segments
           },
           null,
@@ -3202,6 +3339,21 @@ function getExtractTask(taskId) {
   return serializeExtractTask(extractTasks.get(taskId));
 }
 
+function getExtractTaskForVideo(videoPath) {
+  if (!videoPath) return null;
+  const resolved = path.resolve(String(videoPath));
+  let latest = null;
+  for (const t of extractTasks.values()) {
+    const tv = t.videoPath ? path.resolve(String(t.videoPath)) : '';
+    if (tv === resolved) {
+      if (!latest || (t.startedAt || 0) >= (latest.startedAt || 0)) {
+        latest = t;
+      }
+    }
+  }
+  return serializeExtractTask(latest);
+}
+
 function cancelExtractTask(taskId) {
   const task = extractTasks.get(taskId);
   if (!task) return { success: false, error: 'Không tìm thấy tác vụ phân đoạn.' };
@@ -3401,6 +3553,8 @@ function getAllDubbingJobs() {
               (typeof vObj === 'object' && vObj ? vObj.name : vObj) || 'Giọng đọc đã chọn',
             asrModelUsed: parsed.asrModelUsed || '',
             translationMode: parsed.translationMode || '',
+            segments: Array.isArray(parsed.segments) ? parsed.segments : [],
+            ocrRegions: Array.isArray(parsed.ocrRegions) ? parsed.ocrRegions : [],
             createdAt: parsed.createdAt ? new Date(parsed.createdAt).getTime() : st.mtimeMs
           });
         } catch (_) {}
@@ -3460,6 +3614,7 @@ module.exports = {
   startExtractTask,
   resumeExtractTask,
   getExtractTask,
+  getExtractTaskForVideo,
   cancelExtractTask,
   validateSegmentsForTts,
   measureSpeechLevelDb,

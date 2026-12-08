@@ -184,7 +184,10 @@ function extractWithYtDlp(targetUrl, options = {}) {
       try {
         const info = JSON.parse(stdout);
         const rawFormats = info.formats || [];
-        const videoFormats = rawFormats.filter((f) => f.url && f.vcodec && f.vcodec !== 'none');
+        // Một số extractor (vd. Tencent vqq:video) trả luồng ghép sẵn không điền trường vcodec (undefined)
+        const videoFormats = rawFormats.filter(
+          (f) => f.url && f.vcodec !== 'none' && f.ext !== 'mhtml' && !/^sb\d/i.test(String(f.format_id || ''))
+        );
 
         videoFormats.sort((a, b) => {
           const aIsAvc = String(a.vcodec || '').startsWith('avc') ? 1 : 0;
@@ -193,19 +196,20 @@ function extractWithYtDlp(targetUrl, options = {}) {
           const bHeight = b.height || 0;
           if (bHeight !== aHeight) return bHeight - aHeight;
           if (bIsAvc !== aIsAvc) return bIsAvc - aIsAvc;
-          const aHasAudio = a.acodec && a.acodec !== 'none' ? 1 : 0;
-          const bHasAudio = b.acodec && b.acodec !== 'none' ? 1 : 0;
+          const aHasAudio = a.acodec !== 'none' && (Boolean(a.acodec) || !a.vcodec) ? 1 : 0;
+          const bHasAudio = b.acodec !== 'none' && (Boolean(b.acodec) || !b.vcodec) ? 1 : 0;
           return bHasAudio - aHasAudio;
         });
 
         const formats = videoFormats.slice(0, 10).map((f) => {
-          const hasAudio = Boolean(f.acodec && f.acodec !== 'none');
+          const isHls = f.ext === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(f.url) || String(f.protocol || '').includes('m3u8');
+          const hasAudio = f.acodec !== 'none' && (Boolean(f.acodec) || (!f.vcodec && !f.url.includes('.m4s')));
           const isDashM4s = f.url.includes('.m4s') || !hasAudio;
           const codecShort = String(f.vcodec || '').startsWith('avc')
             ? 'H.264'
             : String(f.vcodec || '').startsWith('hev') || String(f.vcodec || '').startsWith('hvc')
             ? 'HEVC'
-            : f.vcodec || 'MP4';
+            : f.vcodec || (isHls ? 'HLS' : 'MP4');
 
           const cleanHeaders = { ...(f.http_headers || {}) };
           delete cleanHeaders.Cookie;
@@ -283,17 +287,13 @@ function downloadWithYtDlp(targetUrl, outputPath, options = {}, onProgress = () 
       outputPath
     ];
 
-    if (
-      options.formatId &&
-      !options.formatId.startsWith('html5-') &&
-      !options.formatId.startsWith('ppx-') &&
-      !options.formatId.startsWith('dy-') &&
-      !options.formatId.startsWith('douyin-') &&
-      !options.formatId.startsWith('webkit-')
-    ) {
+    const isCustomFmtId = /^(?:html5|ppx|dy|douyin|webkit|ks|xhs|jianying|mgtv|wetv|xigua|dash|mp4-durl|yt)-/i.test(
+      String(options.formatId || '')
+    );
+    if (options.formatId && !isCustomFmtId) {
       args.push(
         '-f',
-        `${options.formatId}+bestaudio[acodec^=mp4a]/${options.formatId}+bestaudio/bestvideo[vcodec^=avc]+bestaudio/best`
+        `${options.formatId}+bestaudio[acodec^=mp4a]/${options.formatId}+bestaudio/${options.formatId}/bestvideo[vcodec^=avc]+bestaudio/best`
       );
     } else {
       args.push(

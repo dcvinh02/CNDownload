@@ -32,7 +32,7 @@ async function createWindow() {
     height: 880,
     minWidth: 1080,
     minHeight: 720,
-    title: 'CN Video Scraper & Downloader Pro — 12 Nền tảng Video Trung Quốc',
+    title: 'CN Video Scraper & Downloader Pro v1.3 — 12 Nền tảng Video Trung Quốc',
     backgroundColor: '#0b0f19',
     webPreferences: {
       nodeIntegration: false,

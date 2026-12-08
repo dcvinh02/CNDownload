@@ -75,5 +75,12 @@ bin/windows_app/
 config/*.backup-*.json
 config/thumbs/
 
+# Tài liệu / hướng dẫn / ghi chú cập nhật (.md) — chỉ giữ trên máy, không đẩy lên GitHub
+*.md
+
+# Bộ nhớ đệm OCR & dự án phụ đề riêng của từng máy
+config/ocr_blur_cache/
+config/video_project_cache/
+
 # Tham số OCR người dùng tự chỉnh
 config/ocr_settings.json

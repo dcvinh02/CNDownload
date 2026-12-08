@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CN Video Scraper Pro — Tải Video, Quét Tài khoản, Chuyển đổi & Lồng tiếng 12 Nền tảng</title>
+  <title>CN Video Scraper Pro v1.3 — Tải Video, Quét Tài khoản, Chuyển đổi & Lồng tiếng 12 Nền tảng</title>
   <link rel="icon" type="image/png" href="/icon.png" />
   <link rel="icon" href="/icon.ico" sizes="16x16 32x32 48x48 256x256" />
   <link rel="apple-touch-icon" href="/icon.png" />
@@ -14,18 +14,18 @@
     <div class="brand">
       <img src="/icon.png" alt="App Icon" class="brand-icon-img" />
       <div>
-        <div class="brand-title">CN Video Scraper Pro</div>
+        <div class="brand-title">CN Video Scraper Pro <span class="badge primary" style="font-size:10px;padding:1px 6px;vertical-align:middle;margin-left:4px;">v1.3</span></div>
         <div class="brand-sub">Tải Video 12 Nền tảng • Quét Tài khoản Hàng loạt • Chuẩn hóa Codec • Lồng tiếng Tự động</div>
       </div>
     </div>
 
     <div class="nav-tabs" role="tablist">
       <button class="nav-tab active" data-tab="single" onclick="switchWorkspaceTab('single')">📥 Tải Video Đơn</button>
-      <button class="nav-tab" data-tab="account" onclick="switchWorkspaceTab('account')">👤 Quét Tài khoản & Tải Hàng loạt</button>
+      <button class="nav-tab" data-tab="account" onclick="switchWorkspaceTab('account')">👤 Quét Tài khoản</button>
       <button class="nav-tab" data-tab="dubbing" onclick="switchWorkspaceTab('dubbing')">🎙️ Lồng tiếng Video</button>
-      <button class="nav-tab" data-tab="ocr" onclick="switchWorkspaceTab('ocr')">🔤 Tinh chỉnh OCR</button>
+      <button class="nav-tab" data-tab="ocr" onclick="switchWorkspaceTab('ocr')">🎬 Phụ đề & Smart Blur</button>
       <button class="nav-tab" data-tab="ai" onclick="switchWorkspaceTab('ai')">🤖 Tích hợp AI</button>
-      <button class="nav-tab" data-tab="capabilities" onclick="switchWorkspaceTab('capabilities')">🧰 Công cụ & binary</button>
+      <button class="nav-tab" data-tab="capabilities" onclick="switchWorkspaceTab('capabilities')">🧰 Công cụ</button>
     </div>
 
     <div class="topbar-actions">
@@ -43,11 +43,14 @@
     </div>
   </header>
 
-  <div class="workspace">
-    <aside class="sidebar">
+  <div class="workspace" id="appWorkspace">
+    <aside class="sidebar" id="platformSidebar">
       <div class="sidebar-header">
-        <span>Chọn nền tảng (Lọc file riêng)</span>
-        <span style="font-size:10px;color:#2563eb;cursor:pointer;" onclick="openStorageModal()">Đổi thư mục</span>
+        <span class="sidebar-title-text">Chọn nền tảng (12)</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="sidebar-folder-link" style="font-size:10px;color:#2563eb;cursor:pointer;" onclick="openStorageModal()">Thư mục</span>
+          <button type="button" class="sidebar-collapse-btn" id="sidebarToggleBtn" onclick="togglePlatformSidebar()" title="Thu gọn / Mở rộng thanh 12 nền tảng">«</button>
+        </div>
       </div>
       <div class="platform-list" id="platformList"></div>
     </aside>
@@ -114,6 +117,18 @@
             <div id="multiLinkResults" class="downloads-list" style="margin-top:6px;"></div>
           </details>
 
+          <details class="multi-scan-panel" id="singleCookiePanel" style="margin:4px 0 10px;">
+            <summary>🔐 Cookie phiên (tùy chọn — mở khóa Bilibili 1080P+/4K/VIP, Bangumi, Xigua, Xiaohongshu... • chỉ giữ trong phiên, không lưu/ghi log)</summary>
+            <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;margin-top:8px;">
+              <textarea id="singleCookieInput" rows="2" class="folder-input cookie-textarea masked" style="flex:1 1 360px;" placeholder="Dán Cookie (Header: SESSDATA=...; bili_jct=..., Netscape cookies.txt, JSON, hoặc cURL). Để trống với Bilibili vẫn tự lấy guest buvid3 chống HTTP 412."></textarea>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn-sm" type="button" onclick="toggleSingleCookieVisibility()">👁️ Hiện/Ẩn</button>
+                <button class="btn-sm" type="button" id="verifySingleBiliCookieBtn" onclick="verifySingleBilibiliCookie()">🔍 Kiểm tra Bilibili VIP</button>
+              </div>
+            </div>
+            <div id="singleCookieStatusHint" style="font-size:11.5px;color:#64748b;margin-top:5px;line-height:1.4;">Chế độ khách: Bilibili tự cấp <code>buvid3/buvid4</code> chống chặn HTTP 412. Dán <code>SESSDATA</code> nếu cần 1080P đăng nhập / 4K VIP / video Sạc pin UPOWER.</div>
+          </details>
+
           <div class="method-bar">
             <div class="method-group">
               <span class="method-label">Phương thức xử lý:</span>
@@ -141,6 +156,7 @@
               </div>
 
               <div class="video-title" id="resTitle">—</div>
+              <div id="resAccessWarningBox" style="display:none;margin:8px 0;padding:9px 12px;border-radius:8px;font-size:12px;line-height:1.45;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;"></div>
 
               <div class="stats-grid">
                 <div class="stat-box">
@@ -169,12 +185,21 @@
                 <div class="synth-box" id="synthesizedLinksBox"></div>
               </div>
 
+              <div id="resBiliPartsWrap" style="display:none;margin-bottom:10px;">
+                <div class="section-subtitle">
+                  <span>📑 Danh sách phần (Multi-part Bilibili)</span>
+                  <span id="resBiliPartsCount" style="font-size:11px;color:#64748b;"></span>
+                </div>
+                <div id="resBiliPartsList" style="display:flex;gap:6px;flex-wrap:wrap;max-height:92px;overflow-y:auto;"></div>
+              </div>
+
               <div class="streams-section">
                 <div class="section-subtitle">
                   <span>Danh sách luồng Video / Chất lượng thực tế</span>
                   <span id="streamCountLabel" style="color: var(--primary)">0 luồng</span>
                 </div>
                 <div class="streams-list" id="streamsList"></div>
+                <div id="resLockedQualitiesHint" style="display:none;font-size:11.5px;color:#64748b;margin-top:6px;line-height:1.4;"></div>
               </div>
 
               <div class="action-buttons">
@@ -356,66 +381,64 @@
         </section>
       </div>
 
-      <!-- ==================== TAB 3: LỒNG TIẾNG VIDEO ĐÃ TẢI (DUBBING STUDIO) ==================== -->
+      <!-- ==================== TAB 3: LỒNG TIẾNG VIDEO (DUBBING) ==================== -->
       <div id="tabPane_dubbing" class="tab-pane">
         <section class="card">
           <div class="search-header">
             <div>
-              <div class="search-title">🎙️ Phòng Thu Lồng Tiếng Video Tự Động (Local-First Dubbing Studio)</div>
+              <div class="search-title">🎙️ Lồng Tiếng Video</div>
               <div style="font-size:12px;color:#64748b;margin-top:2px;">
-                Giữ nguyên video gốc • Xuất bản lồng tiếng sang thư mục riêng <code>Dubbed/</code> • Căn chỉnh thời gian từng câu (Time-Stretch) • Tự giảm tiếng nền (Auto-Ducking)
+                Chọn video • Tách & dịch lời thoại • Chọn giọng đọc & cân bằng âm lượng • Xuất video mới vào thư mục <code>Dubbed/</code>
               </div>
             </div>
-            <span class="badge primary">Không ghi đè file gốc</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span class="badge primary">Giữ nguyên video gốc</span>
+            </div>
           </div>
 
-          <!-- Thanh tóm tắt Tài nguyên Local thu gọn mặc định (Chỉ mở rộng khi cần hoặc thiếu mô hình) -->
-          <div id="dubResourcesBar" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:9px 12px;margin-bottom:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-              <div id="dubResourcesSummaryText" style="font-size:12px;font-weight:600;color:#334155;">
-                💻 Tài nguyên AI Local trên máy: Đang kiểm tra...
-              </div>
-              <button type="button" class="btn-sm" id="dubToggleResourcesBtn" onclick="toggleDubResources()">🔽 Xem tài nguyên</button>
-            </div>
+          <!-- Ẩn thanh thông tin tài nguyên/model kỹ thuật nội bộ theo yêu cầu UI/UX (vẫn giữ phần tử DOM cho kiểm thử) -->
+          <div id="dubResourcesBar" style="display:none;">
+            <div id="dubResourcesSummaryText"></div>
+            <button type="button" id="dubToggleResourcesBtn" onclick="toggleDubResources()"></button>
             <div id="dubResourcesDetailBody" style="display:none;margin-top:10px;">
-              <div id="dubLocalModelsGrid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(230px, 1fr));gap:8px;"></div>
+              <div id="dubLocalModelsGrid"></div>
             </div>
           </div>
 
-          <!-- Tùy chọn Bộ dịch, Văn phong & Cho phép Dịch vụ Đám mây -->
+          <!-- Tùy chọn Dịch thuật & Văn phong -->
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:14px;">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
               <label style="display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#1e40af;cursor:pointer;">
-                <input type="checkbox" id="dubCloudConsentCheck" onchange="onChangeTranslationProvider()" />
-                <span>☁️ Cho phép gửi văn bản phân đoạn lên dịch vụ đám mây (Dịch tự nhiên hơn / Cloud Voice • Mặc định TẮT)</span>
+                <input type="checkbox" id="dubCloudConsentCheck" checked onchange="onChangeTranslationProvider()" />
+                <span>☁️ Cho phép sử dụng dịch vụ đám mây khi dịch thuật hoặc tạo giọng (mặc định bật — bỏ chọn khi không cần)</span>
               </label>
             </div>
             <div class="dubbing-controls-row" style="margin-top:8px;margin-bottom:0;">
               <div class="dub-ctrl-col">
-                <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">🌐 Bộ máy dịch thuật:</div>
+                <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">🌐 Phương thức dịch:</div>
                 <select id="dubTranslationProviderSelect" class="folder-input" style="height:34px;" onchange="onChangeTranslationProvider()">
-                  <option value="auto">Tự động (Offline nếu chưa cho phép Cloud / AI nếu đã cấu hình)</option>
-                  <option value="local">🔒 Offline trên máy (AI Local Qwen; Argos nếu chưa cài Qwen)</option>
-                  <option value="cloud_google">☁️ Google Translate (miễn phí, cần cho phép Cloud)</option>
-                  <option value="ai_local_qwen">💻 AI Local Qwen (trên máy, không cần API Key)</option>
-                  <option value="ai">🤖 AI Text theo cấu hình (tab Tích hợp AI, có dự phòng)</option>
-                  <option value="ai_gemini">✨ Google Gemini API</option>
-                  <option value="ai_openai">🤖 OpenAI ChatGPT API</option>
-                  <option value="ai_openai_compatible">🔌 API tương thích OpenAI (DeepSeek, Groq...)</option>
+                  <option value="auto">Tự động</option>
+                  <option value="local">🔒 Dịch ngoại tuyến trên máy</option>
+                  <option value="cloud_google">☁️ Google Translate</option>
+                  <option value="ai_local_qwen">💻 AI Nội bộ trên máy</option>
+                  <option value="ai">🤖 AI theo cấu hình</option>
+                  <option value="ai_gemini">✨ Google Gemini</option>
+                  <option value="ai_openai">🤖 OpenAI ChatGPT</option>
+                  <option value="ai_openai_compatible">🔌 API tương thích OpenAI</option>
                 </select>
               </div>
               <div class="dub-ctrl-col" id="dubAiModelCol" style="display:none;">
-                <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">🧠 Model AI:</div>
+                <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">🧠 Model dịch:</div>
                 <select id="dubAiModelSelect" class="folder-input" style="height:34px;" onchange="renderDubAiStatusLine()"></select>
               </div>
               <div class="dub-ctrl-col" style="max-width:250px;">
                 <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">✍️ Văn phong bản dịch:</div>
                 <select id="dubTranslationStyleSelect" class="folder-input" style="height:34px;">
-                  <option value="natural">💬 Tự nhiên — đời thường (mặc định)</option>
-                  <option value="comic">😂 Hài hước / Comic — lóng, vui nhộn</option>
+                  <option value="natural">💬 Tự nhiên — đời thường</option>
+                  <option value="comic">😂 Hài hước / Vui nhộn</option>
                   <option value="serious">🎓 Nghiêm túc — tin tức, tài liệu</option>
-                  <option value="ancient">🏯 Cổ trang / Kiếm hiệp — ta, ngươi, huynh, muội</option>
-                  <option value="youth">📱 Trẻ trung — vlog, TikTok</option>
+                  <option value="ancient">🏯 Cổ trang / Kiếm hiệp</option>
+                  <option value="youth">📱 Trẻ trung — vlog, mạng xã hội</option>
                   <option value="review">⭐ Review / Giới thiệu sản phẩm</option>
                   <option value="story">📖 Kể chuyện / Thuyết minh</option>
                 </select>
@@ -424,71 +447,69 @@
             <div id="dubAiStatusLine" class="ai-status-line" style="display:none;"></div>
           </div>
 
-          <!-- Bước 1: Chọn Video đã tải, Ngôn ngữ đích & Giọng đọc -->
+          <!-- Bước 1: Chọn Video, Ngôn ngữ & Giọng đọc -->
           <div class="dubbing-controls-row">
             <div class="dub-ctrl-col">
               <div style="font-size:12px;font-weight:700;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span>1. Chọn Video cần lồng tiếng:</span>
-                <button type="button" class="btn-sm" id="dubExternalToggleBtn" onclick="toggleDubExternalSource()" title="Lồng tiếng một video bất kỳ trên máy (không cần tải bằng ứng dụng)">📂 Thêm nguồn video ngoài</button>
+                <span>1. Chọn Video:</span>
+                <button type="button" class="btn-sm" id="dubExternalToggleBtn" onclick="toggleDubExternalSource()">📂 Chọn file ngoài</button>
               </div>
               <select id="dubVideoSelect" class="folder-input" style="height:36px;" onchange="onSelectDubVideo()">
                 <option value="">-- Chọn video từ danh sách đã tải --</option>
               </select>
             </div>
-            <div class="dub-ctrl-col" style="max-width:210px;">
-              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Ngôn ngữ đầu vào (video gốc):</div>
-              <select id="dubInputLangSelect" class="folder-input" style="height:36px;" title="Tự động: nhận giọng từng đoạn nói (Phổ thông, Quảng Đông, địa phương, Anh) — hợp với video trộn nhiều giọng">
-                <option value="auto">🌐 Tự động (Phổ thông / Quảng Đông / địa phương)</option>
+            <div class="dub-ctrl-col" style="max-width:200px;">
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Ngôn ngữ gốc:</div>
+              <select id="dubInputLangSelect" class="folder-input" style="height:36px;">
+                <option value="auto">🌐 Tự động nhận diện</option>
                 <option value="zh">🇨🇳 Tiếng Trung Phổ thông</option>
                 <option value="yue">🇭🇰 Tiếng Quảng Đông</option>
-                <option value="en">🇺🇸 Tiếng Anh (module riêng)</option>
-              </select>
-            </div>
-            <div class="dub-ctrl-col" style="max-width:230px;">
-              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Nguồn lời thoại:</div>
-              <select id="dubTranscriptSourceSelect" class="folder-input" style="height:36px;" title="Video có phụ đề in sẵn thì đọc phụ đề (OCR) chính xác hơn nghe — nhất là tiếng địa phương, nhạc nền to. Tự động: thử phụ đề chữ Trung trước, không có thì phụ đề tiếng Anh, không có nữa thì nghe.">
-                <option value="auto">✨ Tự động (có phụ đề → đọc phụ đề, không có → nghe)</option>
-                <option value="ocr">🔤 Đọc phụ đề chữ Trung (OCR)</option>
-                <option value="ocr_en">🔤 Đọc phụ đề tiếng Anh (OCR)</option>
-                <option value="asr">👂 Nghe giọng nói (SenseVoice)</option>
+                <option value="en">🇺🇸 Tiếng Anh</option>
               </select>
             </div>
             <div class="dub-ctrl-col" style="max-width:210px;">
-              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">2. Ngôn ngữ đầu ra:</div>
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Nguồn lấy lời thoại:</div>
+              <select id="dubTranscriptSourceSelect" class="folder-input" style="height:36px;">
+                <option value="auto">✨ Tự động (Phụ đề / Giọng nói)</option>
+                <option value="ocr">🔤 Đọc phụ đề chữ Trung</option>
+                <option value="ocr_en">🔤 Đọc phụ đề tiếng Anh</option>
+                <option value="asr">👂 Nghe giọng nói trong video</option>
+              </select>
+            </div>
+            <div class="dub-ctrl-col" style="max-width:190px;">
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">2. Ngôn ngữ lồng tiếng:</div>
               <select id="dubTargetLangSelect" class="folder-input" style="height:36px;" onchange="onChangeDubLanguage()">
-                <option value="vi">Tiếng Việt (Vietnamese)</option>
-                <option value="en">Tiếng Anh (English)</option>
-                <option value="zh">Tiếng Trung (Chinese)</option>
-                <option value="ja">Tiếng Nhật (Japanese)</option>
-                <option value="ko">Tiếng Hàn (Korean)</option>
+                <option value="vi">Tiếng Việt</option>
+                <option value="en">Tiếng Anh</option>
+                <option value="zh">Tiếng Trung</option>
+                <option value="ja">Tiếng Nhật</option>
+                <option value="ko">Tiếng Hàn</option>
               </select>
             </div>
             <div class="dub-ctrl-col">
-              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">3. Chọn Giọng đọc (Có giọng đề xuất mặc định):</div>
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">3. Giọng đọc:</div>
               <select id="dubVoiceSelect" class="folder-input" style="height:36px;" onchange="onVoiceSelectionChange()"></select>
             </div>
             <div class="dubbing-actions-wrap">
-              <button class="btn-outline" style="height:36px;" onclick="previewSelectedVoice()">🔊 Nghe thử giọng</button>
+              <button class="btn-outline" style="height:36px;" onclick="previewSelectedVoice()">🔊 Nghe thử</button>
               <button class="btn-outline" style="height:36px;border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;" id="dubExtractBtn" onclick="extractScriptFromSelectedVideo()">📝 Phân đoạn & Dịch</button>
             </div>
           </div>
           <div id="dubExternalSourcePanel" class="dub-external-panel" style="display:none;">
             <div class="dub-external-head">
-              <strong>📂 Nguồn video ngoài</strong>
-              <span class="badge">Nhật ký ghi nguồn: user</span>
+              <strong>📂 Chọn video từ máy tính</strong>
               <button type="button" class="btn-icon-sm" onclick="toggleDubExternalSource(false)" title="Quay lại dùng video đã tải">✕</button>
             </div>
             <label class="dub-external-row">
               <span>Video đầu vào</span>
-              <input type="text" id="dubExternalVideoPath" class="folder-input" placeholder="Đường dẫn đầy đủ tới video, vd. /Users/ban/Movies/clip.mp4 hoặc D:\Video\clip.mp4" />
+              <input type="text" id="dubExternalVideoPath" class="folder-input" placeholder="Đường dẫn tới file video..." />
               <button type="button" class="btn-sm" onclick="pickDubExternalVideo()">Chọn file…</button>
             </label>
             <label class="dub-external-row">
-              <span>Thư mục đầu ra</span>
-              <input type="text" id="dubExternalOutputDir" class="folder-input" placeholder="Để trống = thư mục Dubbed/ cạnh video gốc" />
+              <span>Thư mục lưu</span>
+              <input type="text" id="dubExternalOutputDir" class="folder-input" placeholder="Để trống = lưu vào thư mục Dubbed/ cạnh video gốc" />
               <button type="button" class="btn-sm" onclick="pickDubExternalOutputDir()">Chọn thư mục…</button>
             </label>
-            <div style="font-size:11.5px;color:#64748b;">Sau khi chọn video: bấm "📝 Phân đoạn & Dịch" rồi "🎙️ Bắt đầu Lồng tiếng". Video gốc không bị ghi đè.</div>
           </div>
           <div id="dubExtractMonitor" class="extract-monitor" style="display:none;">
             <div class="extract-monitor-head">
@@ -507,26 +528,27 @@
               <button type="button" class="btn-sm" style="border-color:#86efac;background:#f0fdf4;color:#15803d;" onclick="resumeExtractTaskUi()">▶ Chạy tiếp từ bước lỗi</button>
               <span id="dubExtractResumeInfo" style="font-size:11.5px;color:#475569;margin-left:6px;"></span>
             </div>
-            <details id="dubExtractLogBox" class="extract-log-box" open>
-              <summary>📜 Nhật ký Phân đoạn & Dịch <span id="dubExtractLogCount" style="color:#64748b;font-weight:400;"></span></summary>
+            <details id="dubExtractLogBox" class="extract-log-box">
+              <summary>📜 Nhật ký tiến trình <span id="dubExtractLogCount" style="color:#64748b;font-weight:400;"></span></summary>
               <div id="dubExtractLog" class="extract-log"></div>
             </details>
           </div>
           <div class="dub-diarize-row">
             <label class="dub-check-label">
               <input type="checkbox" id="dubAutoDiarizeCheck" onchange="document.getElementById('dubNumSpeakersInput').disabled = !this.checked" />
-              <span>🗣️ Tự nhận diện người nói khi phân đoạn (mỗi người một giọng lồng tiếng) — mặc định tắt, chỉ chạy khi bật</span>
+              <span>🗣️ Phân biệt nhiều người nói (gán giọng riêng cho từng nhân vật)</span>
             </label>
             <label style="font-size:12px;color:#334155;">Số người nói:
-              <input type="number" id="dubNumSpeakersInput" min="0" max="20" value="0" disabled class="folder-input" style="width:64px;height:28px;display:inline-block;" title="0 = tự động (chỉ dùng khi bật nhận diện người nói)" />
+              <input type="number" id="dubNumSpeakersInput" min="0" max="20" value="0" disabled class="folder-input" style="width:64px;height:28px;display:inline-block;" />
               <span style="color:#64748b;">(0 = tự động)</span>
             </label>
           </div>
-          <div id="selectedVoiceDetailBox" style="display:none;margin-bottom:12px;padding:9px 12px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:11.5px;color:#334155;"></div>
+          <!-- Ẩn hoàn toàn thông tin kỹ thuật của model giọng nói theo yêu cầu Mục VIII.4 -->
+          <div id="selectedVoiceDetailBox" style="display:none;"></div>
 
           <audio id="voicePreviewAudio" controls style="display:none;width:100%;height:32px;margin-bottom:12px;"></audio>
 
-          <!-- Bước 2: Điều khiển Âm lượng riêng cho Tiếng gốc & Tiếng lồng tiếng + Auto-Ducking -->
+          <!-- Bước 2: Điều khiển Âm lượng -->
           <div class="dub-volume-panel">
             <div class="dub-vol-col">
               <div class="dub-vol-head">
@@ -536,7 +558,7 @@
               <input type="range" id="dubOrigVolSlider" min="0" max="2" step="0.05" value="0.8" oninput="onDubVolumeInput()" />
               <div class="dub-vol-actions">
                 <button type="button" class="btn-sm" onclick="setDubVolume('orig', 0)">🔇 Tắt tiếng gốc</button>
-                <button type="button" class="btn-sm" onclick="setDubVolume('orig', 1)" title="Đưa về đúng mức âm lượng của video gốc">↺ Khôi phục 100%</button>
+                <button type="button" class="btn-sm" onclick="setDubVolume('orig', 1)">↺ 100%</button>
               </div>
             </div>
             <div class="dub-vol-col">
@@ -547,46 +569,46 @@
               <input type="range" id="dubVoiceVolSlider" min="0" max="2" step="0.05" value="1.0" oninput="onDubVolumeInput()" />
               <div class="dub-vol-actions">
                 <button type="button" class="btn-sm" onclick="setDubVolume('dub', 0)">🔇 Tắt giọng lồng</button>
-                <button type="button" class="btn-sm" onclick="setDubVolume('dub', 1)">↺ Mặc định 100%</button>
+                <button type="button" class="btn-sm" onclick="setDubVolume('dub', 1)">↺ 100%</button>
               </div>
             </div>
             <div class="dub-vol-col">
-              <label class="dub-check-label" title="Tách giọng nói gốc khỏi nhạc nền bằng AI (Spleeter, offline). Người xem chỉ nghe giọng lồng tiếng + nhạc nền/tiếng động gốc.">
+              <label class="dub-check-label">
                 <input type="checkbox" id="dubRemoveVoiceCheck" checked onchange="onRemoveVoiceToggle()" />
-                <span>🎼 Loại bỏ giọng nói gốc, chỉ giữ nhạc nền & tiếng động (đề xuất)</span>
+                <span>🎼 Tách bỏ giọng nói gốc, giữ nhạc nền</span>
               </label>
               <label class="dub-check-label">
                 <input type="checkbox" id="dubAutoDuckingCheck" checked onchange="onDubVolumeInput()" />
-                <span>🎚️ Giảm thêm tiếng gốc khi có lời lồng tiếng (Auto-Ducking)</span>
+                <span>🎚️ Tự giảm tiếng nền khi có lời đọc</span>
               </label>
               <div class="dub-vol-head" style="margin-top:6px;">
-                <span>Mức tiếng gốc lúc có lời</span>
+                <span>Mức tiếng nền khi có lời</span>
                 <span id="dubDuckLevelLabel" class="dub-vol-value">35%</span>
               </div>
               <input type="range" id="dubDuckLevelSlider" min="0" max="1" step="0.05" value="0.35" oninput="onDubVolumeInput()" />
               <div class="dub-vol-head" style="margin-top:6px;">
-                <span>Tốc độ đọc tối đa khi câu dịch dài</span>
-                <select id="dubMaxTempoSelect" class="folder-input" style="height:28px;width:auto;min-width:150px;">
-                  <option value="1.15">1.15x (ít méo)</option>
-                  <option value="1.3" selected>1.3x (đề xuất)</option>
+                <span>Tốc độ đọc tối đa</span>
+                <select id="dubMaxTempoSelect" class="folder-input" style="height:28px;width:auto;min-width:140px;">
+                  <option value="1.15">1.15x</option>
+                  <option value="1.3" selected>1.3x (Mặc định)</option>
                   <option value="1.45">1.45x</option>
-                  <option value="1.6">1.6x (nhanh)</option>
+                  <option value="1.6">1.6x</option>
                 </select>
               </div>
             </div>
             <div id="dubVolumeSummary" class="dub-volume-summary"></div>
           </div>
 
-          <!-- Bước 3: Bảng phân đoạn kịch bản & dịch theo thời gian -->
+          <!-- Bước 3: Danh sách lời thoại -->
           <div style="margin-bottom:14px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
               <div style="font-size:12.5px;font-weight:700;color:#0f172a;">
-                ⏱️ Các đoạn lời thoại theo mốc thời gian thực tế từ ASR (Tự động căn chỉnh tốc độ đọc):
+                ⏱️ Danh sách câu thoại & bản dịch:
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <span id="dubSourceLangBadge" class="badge">Ngôn ngữ nguồn: Tự nhận diện</span>
-                <button type="button" class="btn-sm" id="dubRetranslateBtn" onclick="retranslateCurrentSegments()">🔄 Dịch lại lời thoại</button>
-                <button type="button" class="btn-sm" onclick="addDubSegmentRow()">➕ Thêm đoạn thoại</button>
+                <span id="dubSourceLangBadge" class="badge">Ngôn ngữ nguồn: Tự động</span>
+                <button type="button" class="btn-sm" id="dubRetranslateBtn" onclick="retranslateCurrentSegments()">🔄 Dịch lại</button>
+                <button type="button" class="btn-sm" onclick="addDubSegmentRow()">➕ Thêm câu</button>
               </div>
             </div>
             <div id="dubSpeakerVoicesWrap" class="dub-speaker-voices" style="display:none;"></div>
@@ -594,32 +616,41 @@
               <span>Bắt đầu (s)</span><span>Kết thúc (s)</span><span>Người nói</span><span>Lời thoại gốc</span><span>Lời dịch (sẽ đọc)</span><span></span>
             </div>
             <div id="dubSegmentsWrap" style="max-height:320px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#fff;">
-              <div class="empty-hint" style="padding:12px;">Nhấn "📝 Phân đoạn & Dịch" để lấy lời thoại (đọc phụ đề hoặc nghe giọng nói), hoặc nhấn "➕ Thêm đoạn thoại".</div>
+              <div class="empty-hint" style="padding:12px;">Nhấn "📝 Phân đoạn & Dịch" để trích xuất lời thoại hoặc nhấn "➕ Thêm câu".</div>
             </div>
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div style="font-size:12px;color:#64748b;">
-              Bản lồng tiếng sẽ được xuất thành file mới trong thư mục con <code>Dubbed/</code> (hoặc thư mục đầu ra bạn chọn cho nguồn video ngoài) kèm file <code>.dubbing.metadata.json</code> (Tuyệt đối không ghi đè video gốc).
+            <div style="font-size:12px;color:#475569;">
+              💡 Sau khi lồng tiếng xong, bạn có thể <strong>Xuất / Lưu ngay video lồng tiếng</strong> hoặc chuyển thẳng sang bước <strong>🎬 Phụ đề & Smart Blur</strong> (tự động dùng lại Cache OCR & Timestamp đã dịch).
             </div>
-            <div style="display:flex;gap:8px;">
-              <button class="btn-download" style="padding:0 20px;" onclick="startDubbingProcess()">
-                🎙️ Bắt đầu Lồng tiếng & Lưu File Mới
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn-download" style="padding:0 22px;" onclick="startDubbingProcess()">
+                🎙️ Bắt đầu Lồng tiếng
               </button>
             </div>
           </div>
 
-          <!-- Thanh hiển thị tiến độ 5 bước quy trình lồng tiếng rõ ràng -->
+          <!-- Tiến độ 5 bước lồng tiếng & Thanh điều hướng sau khi hoàn thành -->
           <div id="dubPipelineStepsWrap" style="display:none;margin-top:14px;padding:14px 16px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
               <div style="font-size:13px;font-weight:700;color:#0f172a;">
-                🎙️ Trạng thái quy trình lồng tiếng 5 bước (Chạy trực tiếp trên máy, không dùng kết quả giả):
+                🎙️ Tiến trình xử lý lồng tiếng:
               </div>
-              <button class="btn-danger-sm" id="dubCancelActiveBtn" onclick="cancelActiveDubbingJob()" style="display:none;">⏹ Hủy lồng tiếng</button>
+              <button class="btn-danger-sm" id="dubCancelActiveBtn" onclick="cancelActiveDubbingJob()" style="display:none;">⏹ Hủy</button>
             </div>
             <div id="dubStepsList" style="display:flex;flex-direction:column;gap:6px;"></div>
             <div class="progress-bar" style="margin-top:10px;height:8px;">
               <div class="progress-fill" id="dubJobProgressFill" style="width:0%"></div>
+            </div>
+            <div id="dubCompletedActionsBar" style="display:none;margin-top:12px;padding-top:10px;border-top:1px dashed #93c5fd;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+              <div style="font-size:12.5px;font-weight:700;color:#047857;" id="dubCompletedSummaryText">
+                ✅ Đã hoàn thành lồng tiếng!
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline" style="height:36px;" onclick="exportOrOpenCompletedDubVideo()">📤 Xuất / Mở Video Lồng tiếng</button>
+                <button type="button" class="btn-primary" style="height:36px;padding:0 16px;" onclick="openSubtitleEditorForCompletedDub()">🎬 Phụ đề & Smart Blur (Dùng Cache & Timestamp đã dịch) →</button>
+              </div>
             </div>
           </div>
         </section>
@@ -725,46 +756,479 @@
         </section>
       </div>
 
-      <!-- ==================== TAB: TINH CHỈNH OCR PHỤ ĐỀ ==================== -->
+      <!-- ==================== TAB: SUBTITLE EDITOR + SMART BLUR ==================== -->
       <div id="tabPane_ocr" class="tab-pane">
-        <section class="card">
-          <div class="search-title">🔤 Tinh chỉnh OCR — đọc phụ đề in sẵn trong video</div>
-          <div style="font-size:12.5px;color:#475569;margin:4px 0 10px;">
-            OCR chỉ đọc chữ trong <strong>vùng phụ đề</strong> (khung xanh) và chỉ nhận dòng chữ Trung <strong>gần giữa</strong>, đủ <strong>độ tin cậy</strong>.
-            Chọn 1 video, kéo tới đoạn có phụ đề rồi nhấn <em>Xem thử</em>: dòng <span style="color:#047857;font-weight:700;">xanh lá</span> được nhận là phụ đề,
-            dòng <span style="color:#b91c1c;font-weight:700;">đỏ</span> bị bỏ (kèm lý do). Mặc định đã chạy tốt với đa số video Douyin — chỉ chỉnh khi phụ đề nằm chỗ khác thường.
+        <!-- BƯỚC 1: CHỌN VIDEO (CHỈ HIỂN THỊ VIDEO ĐÃ LỒNG TIẾNG HOẶC TỆP TẢI RIÊNG) & CHUYỂN CHẾ ĐỘ -->
+        <section class="card subed-top-bar">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+            <div>
+              <div class="search-title">🎬 Phụ đề & Smart Blur — Xử lý Phụ đề Cũ & Xuất Video Hoàn chỉnh</div>
+              <div style="font-size:12px;color:#64748b;margin-top:2px;">
+                Tự động tái sử dụng <strong>Cache OCR, Bounding Box & Timestamp đã dịch</strong> từ quy trình Lồng tiếng • Chỉ xuất 1 video hoàn chỉnh cuối cùng
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span class="badge primary" id="subEdVideoMetaBadge">Chưa chọn video</span>
+              <div class="subed-view-switcher">
+                <button type="button" class="subed-view-btn active" id="subEdViewStudioBtn" onclick="switchSubEdSubView('studio')">🎬 Studio Phụ đề & Blur</button>
+                <button type="button" class="subed-view-btn" id="subEdViewOcrBtn" onclick="switchSubEdSubView('ocr_settings')">⚙️ Cài đặt Vùng đọc OCR</button>
+              </div>
+              <button type="button" class="btn-download" style="height:34px;padding:0 14px;font-size:12.5px;" onclick="startSubEdVideoExport()">🎬 Xuất Video Hoàn Chỉnh</button>
+            </div>
           </div>
+
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select id="ocrVideoSelect" class="folder-input" style="height:34px;flex:1;min-width:240px;" onchange="onOcrVideoChange()"></select>
-            <input id="ocrVideoPath" class="folder-input" style="height:34px;flex:1;min-width:200px;" placeholder="…hoặc dán đường dẫn video khác" onchange="onOcrVideoChange()" />
-            <select id="ocrSubLangSelect" class="folder-input" style="height:34px;width:190px;" onchange="onOcrVideoChange()" title="Ngôn ngữ phụ đề cần đọc (video song ngữ: chọn dòng muốn lấy)">
-              <option value="zh">🇨🇳 Phụ đề chữ Trung</option>
-              <option value="en">🇺🇸 Phụ đề tiếng Anh</option>
+            <select id="ocrVideoSelect" class="folder-input" style="height:36px;flex:1.4;min-width:260px;" onchange="onOcrVideoChange()">
+              <option value="">— Chọn video đã lồng tiếng hoặc tệp tải riêng —</option>
+            </select>
+            <input id="ocrVideoPath" class="folder-input" style="height:36px;flex:1;min-width:200px;" placeholder="Hoặc dán đường dẫn tệp video tải riêng..." onchange="onOcrVideoChange(true)" />
+            <button type="button" class="btn-outline" style="height:36px;" onclick="pickSubEdExternalVideo()">📂 Tải tệp video riêng…</button>
+            <select id="ocrSubLangSelect" class="folder-input" style="height:36px;width:185px;" title="Ngôn ngữ phụ đề cũ cần phát hiện trong video">
+              <option value="zh">🇨🇳 Phụ đề cũ: Chữ Trung</option>
+              <option value="en">🇺🇸 Phụ đề cũ: Tiếng Anh</option>
             </select>
           </div>
-          <div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap;">
-            <span style="font-size:12px;font-weight:700;color:#334155;">⏱ Thời điểm:</span>
-            <input type="range" id="ocrTimeRange" min="0" max="60" step="0.5" value="3" style="flex:1;min-width:180px;" oninput="document.getElementById('ocrTimeLabel').textContent=fmtOcrTime(this.value)" />
-            <span id="ocrTimeLabel" style="font-size:12px;min-width:48px;">0:03</span>
-            <button class="btn-primary" style="height:34px;padding:0 14px;" id="ocrPreviewBtn" onclick="runOcrPreview()">🔍 Xem thử khung hình</button>
-          </div>
-          <div id="ocrPreviewWrap" style="margin-top:10px;display:none;">
-            <div id="ocrPreviewStage" style="position:relative;max-width:960px;width:100%;">
-              <img id="ocrPreviewImg" alt="Khung hình xem thử" style="width:100%;display:block;border-radius:6px;" />
-              <div id="ocrOverlay" style="position:absolute;inset:0;pointer-events:none;"></div>
-            </div>
-            <div id="ocrPreviewLines" style="margin-top:8px;font-size:12.5px;"></div>
-          </div>
+
+          <!-- Thanh trạng thái Cache (OCR, Timestamp, File trung gian) -->
+          <div id="subEdCacheStatusBanner" class="subed-cache-banner" style="display:none;"></div>
         </section>
-        <section class="card">
-          <div class="search-title">⚙️ Tham số OCR</div>
-          <div id="ocrParamsForm" class="ocr-params"></div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-            <button class="btn-primary" style="height:34px;padding:0 14px;" onclick="saveOcrParams()">💾 Lưu tham số</button>
-            <button class="btn-outline" style="height:34px;" onclick="resetOcrParams()">↩ Về mặc định</button>
-            <span id="ocrParamsStatus" style="font-size:12px;color:#64748b;align-self:center;"></span>
+
+        <!-- ==================== CHẾ ĐỘ 1: STUDIO PHỤ ĐỀ & SMART BLUR (CỘT TRÁI STICKY PREVIEW | CỘT PHẢI CÔNG CỤ) ==================== -->
+        <div id="subEdStudioContainer" class="subed-studio-grid">
+          <!-- CỘT TRÁI (STICKY): PREVIEW, TIMELINE & DANH SÁCH PHỤ ĐỀ -->
+          <div class="subed-left-col subed-sticky-col">
+            <section class="card subed-player-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:13px;font-weight:700;color:#0f172a;">🖥️ Preview Kết hợp</span>
+                  <label class="subed-toggle-pill"><input type="checkbox" id="subEdToggleBlurCheck" checked onchange="setSubEdBlurPreviewVisible(this.checked)" /> <span>Smart Blur</span></label>
+                  <label class="subed-toggle-pill"><input type="checkbox" id="subEdShowBoxesCheck" checked onchange="renderSubEdCanvasFrame()" /> <span>Khung vùng</span></label>
+                  <label class="subed-toggle-pill"><input type="checkbox" id="subEdToggleSubCheck" checked onchange="renderSubEdCanvasFrame()" /> <span>Phụ đề mới</span></label>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <button type="button" class="btn-sm" id="subEdRenderClipBtn" onclick="renderSubEdFfmpegClip()" title="Render thử đoạn ngắn 4 giây bằng FFmpeg (có cache)">🎞️ Xem thử FFmpeg (4s)</button>
+                  <button type="button" class="btn-sm" style="background:#059669;color:#fff;border-color:#059669;" onclick="startSubEdVideoExport()">🎬 Xuất Video</button>
+                </div>
+              </div>
+
+              <!-- Khung Video + Lớp phủ Canvas tương tác chính xác theo tỷ lệ khung hình -->
+              <div class="subed-viewport" id="subEdViewport">
+                <video id="subEdVideo" playsinline preload="metadata"></video>
+                <canvas id="subEdCanvas"></canvas>
+                <div class="subed-empty-overlay" id="subEdEmptyOverlay">
+                  Hãy chọn một video đã lồng tiếng ở danh sách phía trên hoặc bấm "📂 Tải tệp video riêng…" để bắt đầu.
+                </div>
+              </div>
+
+              <!-- Điều khiển Play / Pause & Thời gian -->
+              <div class="subed-transport-bar">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-primary" style="height:32px;padding:0 14px;font-size:12.5px;" id="subEdPlayBtn" onclick="toggleSubEdPlay()">▶ Phát</button>
+                  <button type="button" class="btn-sm" onclick="stepSubEdTime(-1)" title="Lùi 1 giây">⏪ -1s</button>
+                  <button type="button" class="btn-sm" onclick="stepSubEdTime(-0.2)" title="Lùi 0.2 giây">-0.2s</button>
+                  <button type="button" class="btn-sm" onclick="stepSubEdTime(0.2)" title="Tiến 0.2 giây">+0.2s</button>
+                  <button type="button" class="btn-sm" onclick="stepSubEdTime(1)" title="Tiến 1 giây">+1s ⏩</button>
+                  <span class="subed-clock" id="subEdClockLabel">00:00.0 / 00:00.0</span>
+                </div>
+                <div style="font-size:11px;color:#64748b;">
+                  💡 Kéo khung cam trên video để chỉnh vùng Blur.
+                </div>
+              </div>
+
+              <!-- TIMELINE ĐA TẦNG (Video Scrubber + Vùng Blur + Câu Phụ Đề) -->
+              <div class="subed-timeline-wrap">
+                <div class="subed-scrubber-row">
+                  <span class="subed-track-label">⏱ Thời gian</span>
+                  <input type="range" id="subEdScrubber" min="0" max="100" step="0.05" value="0" oninput="onSubEdScrub(this.value)" style="flex:1;" />
+                </div>
+                <div class="subed-track-row">
+                  <span class="subed-track-label">🟧 Vùng Blur</span>
+                  <div class="subed-track-lane" id="subEdTimelineBlurTrack"></div>
+                </div>
+                <div class="subed-track-row">
+                  <span class="subed-track-label">🟦 Phụ đề</span>
+                  <div class="subed-track-lane" id="subEdTimelineSubTrack"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- DANH SÁCH CÂU PHỤ ĐỀ & TIMESTAMP (Nạp sẵn từ Lồng tiếng / Cache OCR) -->
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <div>
+                  <div style="font-size:13px;font-weight:700;color:#0f172a;">📝 Phụ đề & Timestamp (<span id="subEdSegCountBadge">0 câu</span>)</div>
+                  <div style="font-size:11.5px;color:#64748b;">Bấm vào #ID để tua video tới đúng timestamp. Giữ nguyên ID và mốc thời gian đã đồng bộ.</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-sm" id="subEdTranslateOnlyBtn" style="display:none;border-color:#86efac;background:#f0fdf4;color:#15803d;" onclick="translateCachedOcrSegmentsInEditor()">🌐 Dịch từ Cache OCR (Không quét lại)</button>
+                  <button type="button" class="btn-sm" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;" onclick="extractSubtitlesForEditor()">📝 Trích xuất & Dịch Phụ đề</button>
+                  <button type="button" class="btn-sm" onclick="addSubEdSegment()">➕ Thêm câu</button>
+                </div>
+              </div>
+
+              <div class="subed-seg-header">
+                <span>#ID</span>
+                <span>Bắt đầu</span>
+                <span>Kết thúc</span>
+                <span>Phụ đề gốc</span>
+                <span>Phụ đề tiếng Việt (hiển thị)</span>
+                <span></span>
+              </div>
+              <div id="subEdSegmentsList" class="subed-segments-list">
+                <div class="empty-hint" style="padding:14px;">Chọn một video đã lồng tiếng để nạp tự động phụ đề & timestamp, hoặc bấm "📝 Trích xuất & Dịch Phụ đề".</div>
+              </div>
+            </section>
           </div>
-        </section>
+
+          <!-- CỘT PHẢI: 1. SMART BLUR -> 2. THIẾT KẾ PHỤ ĐỀ (CÓ PREVIEW MẪU) -> 3. EXPORT -->
+          <div class="subed-right-col">
+            <!-- 1. SMART BLUR — XỬ LÝ PHỤ ĐỀ CŨ -->
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:#0f172a;">1. Smart Blur — Làm mờ Phụ đề Cũ</div>
+                  <div style="font-size:11.5px;color:#64748b;">Tự động nạp từ Cache OCR hoặc kéo chuột tạo nhiều vùng độc lập</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-sm" id="subEdToggleBlurEffectBtn" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;" onclick="toggleSubEdBlurPreviewEffect()" title="Tạm tắt hiệu ứng Blur trên Preview để quan sát rõ nội dung gốc bên dưới (không xóa vùng hay mất cấu hình khi xuất video)">👁️ Đang hiện Blur</button>
+                  <button type="button" class="btn-primary" style="height:30px;padding:0 11px;font-size:12px;" id="subEdAutoOcrBtn" onclick="runSubEdOcrDetect(false)">🔍 Quét OCR Tự động (A1/A2)</button>
+                  <button type="button" class="btn-sm" id="subEdDrawModeBtn" onclick="toggleSubEdDrawMode()">✏️ Kéo chuột tạo vùng (A3)</button>
+                  <button type="button" class="btn-sm" onclick="addManualBlurRegion()">➕ Thêm vùng</button>
+                  <button type="button" class="btn-sm" onclick="runSubEdOcrDetect(true)" title="Quét lại OCR mới (bỏ qua cache)">🔄</button>
+                </div>
+              </div>
+
+              <div id="subEdOcrCacheStatus" style="display:none;font-size:11.5px;padding:6px 10px;border-radius:7px;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;margin-bottom:8px;"></div>
+
+              <!-- Danh sách các vùng Blur -->
+              <div id="subEdBlurRegionsList" class="subed-blur-list">
+                <div class="empty-hint" style="padding:10px;font-size:12px;">Chưa có vùng làm mờ nào. Nhấn "🔍 Quét OCR Tự động" hoặc "✏️ Kéo chuột tạo vùng".</div>
+              </div>
+
+              <!-- Chỉnh chi tiết vùng Blur đang chọn -->
+              <div id="subEdBlurInspector" class="subed-inspector-box" style="display:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <strong style="font-size:12px;color:#0f172a;" id="subEdBlurInspectorTitle">Tùy chỉnh vùng Blur</strong>
+                  <button type="button" class="btn-danger-sm" style="height:24px;padding:0 8px;font-size:11px;" onclick="deleteSelectedBlurRegion()">🗑 Xóa vùng này</button>
+                </div>
+
+                <div class="subed-form-grid3">
+                  <label class="subed-field">
+                    <span>Hiệu ứng Blur</span>
+                    <select id="subEdBlurEffect" class="folder-input" onchange="updateSelectedBlurProp('effect', this.value)">
+                      <option value="gaussian">Gaussian Blur (Mờ mịn)</option>
+                      <option value="mosaic">Mosaic Blur (Ô vuông Pixel)</option>
+                    </select>
+                  </label>
+                  <label class="subed-field">
+                    <span>Cường độ (A7: <strong id="subEdBlurStrengthVal">60</strong>)</span>
+                    <input type="range" id="subEdBlurStrength" min="5" max="100" step="1" value="60" oninput="updateSelectedBlurProp('strength', this.value)" />
+                  </label>
+                  <label class="subed-field" title="Làm mềm viền vùng Blur để chuyển tiếp tự nhiên, không bị cứng như hình chữ nhật">
+                    <span>Mềm viền Feather (<strong id="subEdBlurFeatherVal">12</strong>)</span>
+                    <input type="range" id="subEdBlurFeather" min="0" max="50" step="1" value="12" oninput="updateSelectedBlurProp('feather', this.value)" />
+                  </label>
+                </div>
+
+                <div class="subed-form-grid2" style="margin-top:6px;">
+                  <label class="subed-field">
+                    <span>Bắt đầu (A8: giây)</span>
+                    <div style="display:flex;gap:4px;">
+                      <input type="number" id="subEdBlurStart" step="0.1" min="0" class="folder-input" onchange="updateSelectedBlurProp('startSec', this.value)" />
+                      <button type="button" class="btn-sm" style="padding:0 7px;" onclick="setBlurTimeFromPlayhead('startSec')" title="Lấy thời điểm hiện tại trên video">Lấy giờ</button>
+                    </div>
+                  </label>
+                  <label class="subed-field">
+                    <span>Kết thúc (A8: giây)</span>
+                    <div style="display:flex;gap:4px;">
+                      <input type="number" id="subEdBlurEnd" step="0.1" min="0" class="folder-input" onchange="updateSelectedBlurProp('endSec', this.value)" />
+                      <button type="button" class="btn-sm" style="padding:0 7px;" onclick="setBlurTimeFromPlayhead('endSec')" title="Lấy thời điểm hiện tại trên video">Lấy giờ</button>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="subed-form-grid4" style="margin-top:6px;">
+                  <label class="subed-field"><span>X (%)</span><input type="number" id="subEdBlurX" step="0.5" min="0" max="98" class="folder-input" onchange="updateSelectedBlurRectFromInputs()" /></label>
+                  <label class="subed-field"><span>Y (%)</span><input type="number" id="subEdBlurY" step="0.5" min="0" max="98" class="folder-input" onchange="updateSelectedBlurRectFromInputs()" /></label>
+                  <label class="subed-field"><span>Rộng (%)</span><input type="number" id="subEdBlurW" step="0.5" min="2" max="100" class="folder-input" onchange="updateSelectedBlurRectFromInputs()" /></label>
+                  <label class="subed-field"><span>Cao (%)</span><input type="number" id="subEdBlurH" step="0.5" min="2" max="100" class="folder-input" onchange="updateSelectedBlurRectFromInputs()" /></label>
+                </div>
+
+                <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                  <label class="dub-check-label" style="font-size:11.5px;">
+                    <input type="checkbox" id="subEdBlurTrackCheck" onchange="updateSelectedBlurProp('trackMoving', this.checked)" />
+                    <span>🎯 Bám theo chuyển động (A10: Optical Flow)</span>
+                  </label>
+                  <button type="button" class="btn-sm" id="subEdRunTrackBtn" onclick="runSelectedBlurOpticalFlow()">🎯 Chạy Optical Flow ngay</button>
+                </div>
+                <div id="subEdTrackStatus" style="font-size:11px;color:#475569;margin-top:4px;"></div>
+              </div>
+            </section>
+
+            <!-- 2. SUBTITLE STYLING — THIẾT KẾ PHỤ ĐỀ MỚI + LIVE STYLE PREVIEW -->
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:#0f172a;">2. Thiết kế Phụ đề Mới (Subtitle Styling)</div>
+                  <div style="font-size:11.5px;color:#64748b;">Tiếng Việt Unicode đầy đủ dấu • Giữ nguyên ID & Timestamp</div>
+                </div>
+                <button type="button" class="btn-sm" onclick="resetSubEdStyle()">↺ Mặc định</button>
+              </div>
+
+              <!-- Khung Preview Mẫu Phụ đề Trực quan ngay trong bảng Thiết kế (Mục 7) -->
+              <div class="subed-live-style-preview" id="subStyleLiveSampleBox" title="Xem trước trực quan kiểu chữ phụ đề (cập nhật đồng thời trên khung Video bên trái)">
+                <div id="subStyleLiveSampleText">Xin chào Việt Nam — Phụ đề rõ nét, tự động chia dòng chuẩn xác</div>
+              </div>
+
+              <div class="subed-form-grid2" style="margin-top:8px;">
+                <label class="subed-field">
+                  <span>Font chữ (B1)</span>
+                  <select id="subStyleFont" class="folder-input" onchange="onSubEdStyleChange()">
+                    <option value="Arial">Arial (Chuẩn đa nền tảng — Đề xuất)</option>
+                    <option value="Helvetica Neue">Helvetica Neue</option>
+                    <option value="Tahoma">Tahoma</option>
+                    <option value="Segoe UI">Segoe UI</option>
+                    <option value="Verdana">Verdana</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                  </select>
+                </label>
+                <label class="subed-field">
+                  <span>Nội dung hiển thị</span>
+                  <select id="subStyleTextField" class="folder-input" onchange="onSubEdStyleChange()">
+                    <option value="translatedText">Phụ đề mới / Bản dịch</option>
+                    <option value="sourceText">Phụ đề ngôn ngữ gốc</option>
+                    <option value="bilingual">Song ngữ (Dịch + Gốc)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="subed-form-grid3" style="margin-top:8px;">
+                <label class="subed-field">
+                  <span>Cỡ chữ (B2: <strong id="subStyleSizeVal">44</strong>px)</span>
+                  <input type="range" id="subStyleSize" min="18" max="96" step="1" value="44" oninput="onSubEdStyleChange()" />
+                </label>
+                <label class="subed-field">
+                  <span>Màu chữ (B3)</span>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input type="color" id="subStyleColor" value="#FFFFFF" oninput="onSubEdStyleChange()" style="width:36px;height:30px;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer;" />
+                    <label class="dub-check-label" style="font-size:11.5px;"><input type="checkbox" id="subStyleBold" checked onchange="onSubEdStyleChange()" /><span>Đậm</span></label>
+                    <label class="dub-check-label" style="font-size:11.5px;"><input type="checkbox" id="subStyleItalic" onchange="onSubEdStyleChange()" /><span>Nghiêng</span></label>
+                  </div>
+                </label>
+                <div class="subed-field">
+                  <span>Căn lề (B9, B13)</span>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="btn-sm" id="subAlignLeftBtn" style="flex:1;padding:0;" onclick="setSubEdAlignment('left')">Trái</button>
+                    <button type="button" class="btn-sm" id="subAlignCenterBtn" style="flex:1;padding:0;" onclick="setSubEdAlignment('center')">Giữa</button>
+                    <button type="button" class="btn-sm" id="subAlignRightBtn" style="flex:1;padding:0;" onclick="setSubEdAlignment('right')">Phải</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Viền chữ (B4), Shadow (B5, B6) & Background (B7, B8) -->
+              <div class="subed-style-group" style="margin-top:8px;">
+                <div class="subed-form-grid3">
+                  <label class="dub-check-label" style="align-self:center;">
+                    <input type="checkbox" id="subStyleOutlineCheck" checked onchange="onSubEdStyleChange()" />
+                    <span>Viền chữ (B4)</span>
+                  </label>
+                  <label class="subed-field">
+                    <span>Màu viền</span>
+                    <input type="color" id="subStyleOutlineColor" value="#000000" oninput="onSubEdStyleChange()" style="width:100%;height:28px;border:1px solid #cbd5e1;border-radius:6px;" />
+                  </label>
+                  <label class="subed-field">
+                    <span>Độ dày (<strong id="subStyleOutlineWidthVal">3</strong>px)</span>
+                    <input type="range" id="subStyleOutlineWidth" min="0" max="10" step="0.5" value="3" oninput="onSubEdStyleChange()" />
+                  </label>
+                </div>
+
+                <div class="subed-form-grid4" style="margin-top:6px;">
+                  <label class="dub-check-label" style="align-self:center;">
+                    <input type="checkbox" id="subStyleShadowCheck" checked onchange="onSubEdStyleChange()" />
+                    <span>Shadow (B5)</span>
+                  </label>
+                  <label class="subed-field">
+                    <span>Màu bóng</span>
+                    <input type="color" id="subStyleShadowColor" value="#000000" oninput="onSubEdStyleChange()" style="width:100%;height:28px;border:1px solid #cbd5e1;border-radius:6px;" />
+                  </label>
+                  <label class="subed-field">
+                    <span>Độ lệch (<strong id="subStyleShadowDistVal">2</strong>px)</span>
+                    <input type="range" id="subStyleShadowDist" min="0" max="10" step="0.5" value="2" oninput="onSubEdStyleChange()" />
+                  </label>
+                  <label class="subed-field">
+                    <span>Độ mờ (<strong id="subStyleShadowOpacityVal">65</strong>%)</span>
+                    <input type="range" id="subStyleShadowOpacity" min="10" max="100" step="5" value="65" oninput="onSubEdStyleChange()" />
+                  </label>
+                </div>
+
+                <div class="subed-form-grid4" style="margin-top:6px;">
+                  <label class="dub-check-label" style="align-self:center;">
+                    <input type="checkbox" id="subStyleBgCheck" onchange="onSubEdStyleChange()" />
+                    <span>Nền hộp (B7)</span>
+                  </label>
+                  <label class="subed-field">
+                    <span>Màu nền</span>
+                    <input type="color" id="subStyleBgColor" value="#000000" oninput="onSubEdStyleChange()" style="width:100%;height:28px;border:1px solid #cbd5e1;border-radius:6px;" />
+                  </label>
+                  <label class="subed-field">
+                    <span>Độ đậm (<strong id="subStyleBgOpacityVal">55</strong>%)</span>
+                    <input type="range" id="subStyleBgOpacity" min="10" max="100" step="5" value="55" oninput="onSubEdStyleChange()" />
+                  </label>
+                  <label class="subed-field">
+                    <span>Đệm (<strong id="subStyleBgPadVal">10</strong>px)</span>
+                    <input type="range" id="subStyleBgPad" min="2" max="28" step="1" value="10" oninput="onSubEdStyleChange()" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Vị trí, Tọa độ X/Y tự do, Khoảng cách dòng & Chia dòng (B9..B12) -->
+              <div class="subed-style-group" style="margin-top:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                  <span style="font-size:12px;font-weight:700;color:#0f172a;">📍 Vị trí phụ đề & Tọa độ X/Y tự do (B9)</span>
+                  <button type="button" class="btn-sm" style="height:24px;padding:0 8px;font-size:11px;" id="subResetPosBtn" onclick="resetSubEdPosition()" title="Đặt lại vị trí mặc định (Dưới đáy: X=50%, Y=88%)">↺ Đặt lại vị trí mặc định</button>
+                </div>
+                <label class="subed-field">
+                  <span>Vị trí có sẵn (Preset)</span>
+                  <select id="subStylePosition" class="folder-input" onchange="onSubEdPositionPresetChange(this.value)">
+                    <option value="bottom" selected>Dưới đáy (Bottom)</option>
+                    <option value="middle">Giữa khung hình (Middle)</option>
+                    <option value="top">Trên đỉnh (Top)</option>
+                    <option value="custom">Tùy chỉnh tự do (X / Y)</option>
+                  </select>
+                </label>
+                <div class="subed-form-grid2" style="margin-top:6px;">
+                  <label class="subed-field" title="Di chuyển phụ đề sang trái / phải theo trục X">
+                    <span>Trục X — Ngang (<strong id="subStylePosXVal">50</strong>%)</span>
+                    <input type="range" id="subStylePosX" min="5" max="95" step="0.5" value="50" oninput="onSubEdPositionSliderInput()" />
+                  </label>
+                  <label class="subed-field" title="Di chuyển phụ đề lên / xuống theo trục Y">
+                    <span>Trục Y — Dọc (<strong id="subStylePosYVal">88</strong>%)</span>
+                    <input type="range" id="subStylePosY" min="5" max="95" step="0.5" value="88" oninput="onSubEdPositionSliderInput()" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="subed-form-grid3" style="margin-top:8px;">
+                <label class="subed-field">
+                  <span>Cách dòng (B10: <strong id="subStyleLineSpacingVal">6</strong>px)</span>
+                  <input type="range" id="subStyleLineSpacing" min="0" max="30" step="1" value="6" oninput="onSubEdStyleChange()" />
+                </label>
+                <label class="subed-field">
+                  <span>Ký tự/dòng (B11: <strong id="subStyleMaxCharsVal">42</strong>)</span>
+                  <input type="range" id="subStyleMaxChars" min="16" max="80" step="2" value="42" oninput="onSubEdStyleChange()" />
+                </label>
+                <label class="subed-field">
+                  <span>Độ rộng (<strong id="subStyleMaxWidthVal">86</strong>%)</span>
+                  <input type="range" id="subStyleMaxWidthPct" min="50" max="96" step="2" value="86" oninput="onSubEdStyleChange()" />
+                </label>
+              </div>
+              <label class="dub-check-label" style="margin-top:6px;font-size:11.5px;">
+                <input type="checkbox" id="subStyleAutoWrapCheck" checked onchange="onSubEdStyleChange()" />
+                <span>Tự động chia dòng cân đối, không cắt giữa từ tiếng Việt (B12)</span>
+              </label>
+            </section>
+
+            <!-- 3. EXPORT — XUẤT VIDEO HOÀN CHỈNH CUỐI CÙNG & FILE SRT/ASS -->
+            <section class="card">
+              <div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:4px;">3. Xuất Video Hoàn chỉnh & Phụ đề (Export)</div>
+              <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">
+                Kết hợp Video đã lồng tiếng + Smart Blur + Phụ đề mới trong 1 lần xuất cuối cùng • Giữ nguyên âm thanh lồng tiếng, FPS & độ phân giải
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:10px;">
+                <label class="dub-check-label" style="font-size:12px;">
+                  <input type="checkbox" id="subEdExportBurnSubCheck" checked />
+                  <span>Ghép cứng phụ đề mới (Hardsub ASS) vào video</span>
+                </label>
+                <label class="dub-check-label" style="font-size:12px;">
+                  <input type="checkbox" id="subEdExportApplyBlurCheck" checked />
+                  <span>Áp dụng các vùng làm mờ phụ đề cũ (Smart Blur)</span>
+                </label>
+                <label class="dub-check-label" style="font-size:12px;color:#047857;">
+                  <input type="checkbox" id="subEdExportInPlaceCheck" checked />
+                  <span>Hoàn thiện trực tiếp trên bản video đã lồng tiếng (không sinh thêm file video trung gian gây rối)</span>
+                </label>
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline" style="height:38px;flex:1;" onclick="exportSubEdFile('srt')">📄 Xuất .SRT</button>
+                <button type="button" class="btn-outline" style="height:38px;flex:1;" onclick="exportSubEdFile('ass')">📄 Xuất .ASS</button>
+                <button type="button" class="btn-download" style="height:38px;flex:1.8;" id="subEdExportVideoBtn" onclick="startSubEdVideoExport()">🎬 Xuất Video Hoàn Chỉnh</button>
+              </div>
+
+              <!-- Tiến trình Render & Hủy Render (D8, D9) -->
+              <div id="subEdExportProgressBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:9px;background:#f8fafc;border:1px solid #cbd5e1;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong style="font-size:12px;color:#0f172a;" id="subEdExportStepText">Đang render video...</strong>
+                  <span style="font-size:12px;font-weight:700;color:#2563eb;" id="subEdExportPctText">0%</span>
+                </div>
+                <div class="progress-bar" style="width:100%;height:7px;margin:6px 0;">
+                  <div class="progress-fill" id="subEdExportProgressFill" style="width:0%"></div>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+                  <button type="button" class="btn-danger-sm" id="subEdCancelExportBtn" onclick="cancelSubEdVideoExport()">⏹ Hủy Render</button>
+                </div>
+              </div>
+
+              <div id="subEdExportDoneActions" style="display:none;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                <button type="button" class="btn-sm" style="border-color:#86efac;background:#f0fdf4;color:#15803d;" onclick="playLastExportedSubVideo()">▶ Phát video hoàn chỉnh</button>
+                <button type="button" class="btn-sm" onclick="openLastExportedSubFolder()">📂 Mở thư mục chứa file</button>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- ==================== CHẾ ĐỘ 2: KHU VỰC CÀI ĐẶT & KIỂM TRA VÙNG ĐỌC OCR RIÊNG BIỆT (SPLIT-VIEW 2 CỘT: TRÁI STICKY PREVIEW | PHẢI CÀI ĐẶT) ==================== -->
+        <div id="subEdOcrSettingsContainer" class="subed-ocr-split-grid" style="display:none;">
+          <!-- CỘT TRÁI (STICKY): KHUNG HÌNH PREVIEW OCR LUÔN HIỂN THỊ KHI KÉO CÀI ĐẶT -->
+          <div class="subed-ocr-preview-col subed-sticky-col">
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:#0f172a;">🖼️ Khung Quan sát Vùng đọc OCR (Cố định)</div>
+                  <div style="font-size:11.5px;color:#64748b;">Khung xanh dương = Vùng quét OCR • Nét đứt vàng = Giới hạn lệch tâm • Xanh lá = Nhận phụ đề • Đỏ = Loại bỏ</div>
+                </div>
+                <button type="button" class="btn-sm" onclick="switchSubEdSubView('studio')">← Quay lại Studio Phụ đề</button>
+              </div>
+
+              <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+                <span style="font-size:12px;font-weight:700;color:#334155;">⏱ Thời điểm khung hình:</span>
+                <input type="range" id="ocrTimeRange" min="0" max="60" step="0.5" value="3" style="flex:1;min-width:120px;" oninput="document.getElementById('ocrTimeLabel').textContent=fmtOcrTime(this.value)" />
+                <span id="ocrTimeLabel" class="subed-clock">0:03</span>
+                <button class="btn-primary" style="height:32px;padding:0 12px;font-size:12px;" id="ocrPreviewBtn" onclick="runOcrPreview()">🔍 Xem thử khung hình</button>
+              </div>
+
+              <div id="ocrPreviewWrap" style="display:none;">
+                <div id="ocrPreviewStage" style="position:relative;max-width:100%;width:100%;background:#0f172a;border-radius:8px;overflow:hidden;">
+                  <img id="ocrPreviewImg" alt="Khung hình xem thử OCR" style="width:100%;display:block;max-height:420px;object-fit:contain;" />
+                  <div id="ocrOverlay" style="position:absolute;inset:0;pointer-events:none;"></div>
+                </div>
+                <div id="ocrPreviewLines" style="margin-top:8px;font-size:12px;max-height:170px;overflow-y:auto;"></div>
+              </div>
+              <div id="ocrPreviewEmptyHint" class="empty-hint" style="padding:28px 16px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;">
+                Nhấn <strong>"🔍 Xem thử khung hình"</strong> ở trên để trích xuất khung hình video, sau đó kéo các thanh trượt cài đặt bên phải để quan sát trực tiếp vùng đọc OCR ngay tại đây.
+              </div>
+            </section>
+          </div>
+
+          <!-- CỘT PHẢI: CÁC THÔNG SỐ CÀI ĐẶT OCR (CUỘN ĐỘC LẬP MÀ KHÔNG LÀM MẤT KHUNG HÌNH BÊN TRÁI) -->
+          <div class="subed-ocr-params-col">
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:#0f172a;">⚙️ Thông số Vùng đọc & Lọc Phụ đề OCR</div>
+                  <div style="font-size:11.5px;color:#64748b;">Điều chỉnh thanh trượt bên dưới — khung vùng đọc bên trái sẽ cập nhật trực tiếp theo thời gian thực</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn-sm" style="background:#2563eb;color:#fff;border-color:#2563eb;" onclick="saveOcrParams()">💾 Lưu tham số OCR</button>
+                  <button class="btn-sm" onclick="resetOcrParams()">↩ Mặc định</button>
+                </div>
+              </div>
+              <div id="ocrParamsStatus" style="font-size:11.5px;color:#047857;margin-bottom:6px;font-weight:600;"></div>
+              <div id="ocrParamsForm" class="ocr-params-single-col"></div>
+            </section>
+          </div>
+        </div>
       </div>
 
       <!-- ==================== DANH SÁCH TIẾN TRÌNH TẢI & FILE CÓ SẴN (HIỂN THỊ CHUNG) ==================== -->

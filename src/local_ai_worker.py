@@ -1293,12 +1293,39 @@ def cmd_ocr_subtitles(args):
         return so.probe(ocr, args.ffmpeg, args.video, samples=int(args.samples or 24))
     if args.mode == "frame":
         return so.analyze_frame(ocr, args.ffmpeg, args.video, float(args.at or 0))
+    if args.mode == "detect_blur":
+        pad_x = float(getattr(args, "pad_x", 0.025) or 0.025)
+        pad_y = float(getattr(args, "pad_y", 0.014) or 0.014)
+        return so.detect_blur_regions(
+            ocr,
+            args.ffmpeg,
+            args.video,
+            fps=float(args.fps) if args.fps else None,
+            pad_x=pad_x,
+            pad_y=pad_y,
+            on_progress=lambda t, d: emit_progress({"stage": "ocr_blur", "pos": round(t, 2), "total": round(d, 2)}),
+        )
     return so.extract(
         ocr,
         args.ffmpeg,
         args.video,
         fps=float(args.fps) if args.fps else so.PARAMS["fps"],
         on_progress=lambda t, d: emit_progress({"stage": "ocr", "pos": round(t, 2), "total": round(d, 2)}),
+    )
+
+
+def cmd_track_blur(args):
+    """Theo dõi chuyển động của 1 vùng blur bằng Optical Flow."""
+    import subtitle_ocr as so
+
+    region = json.loads(args.region or "{}")
+    fps = float(args.fps or 8.0)
+    return so.track_region_optical_flow(
+        args.ffmpeg,
+        args.video,
+        region,
+        fps=fps,
+        on_progress=lambda t, d: emit_progress({"stage": "track_blur", "pos": round(t, 2), "total": round(d, 2)}),
     )
 
 
@@ -1618,6 +1645,14 @@ def main():
     p_ocr.add_argument("--params", default="")
     p_ocr.add_argument("--at", default="0")
     p_ocr.add_argument("--sub-lang", default="zh")
+    p_ocr.add_argument("--pad-x", default="0.025")
+    p_ocr.add_argument("--pad-y", default="0.014")
+
+    p_trk = sub.add_parser("track_blur")
+    p_trk.add_argument("--video", required=True)
+    p_trk.add_argument("--ffmpeg", required=True)
+    p_trk.add_argument("--region", required=True)
+    p_trk.add_argument("--fps", default="8.0")
 
     p_sep = sub.add_parser("separate_background")
     p_sep.add_argument("--input", required=True)
@@ -1643,6 +1678,8 @@ def main():
             res = cmd_separate_background(args)
         elif args.cmd == "ocr_subtitles":
             res = cmd_ocr_subtitles(args)
+        elif args.cmd == "track_blur":
+            res = cmd_track_blur(args)
         else:
             res = {"ok": False, "error": f"Lệnh không hợp lệ: {args.cmd}"}
     except Exception as exc:

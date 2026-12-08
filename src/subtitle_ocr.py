@@ -435,27 +435,25 @@ def probe(ocr, ffmpeg, video, samples=24):
 
 
 def extract(ocr, ffmpeg, video, fps=4, on_progress=None):
-    dur, w, h = video_info(ffmpeg, video)
-    if dur <= 0 or w <= 0:
-        return {"ok": False, "error": "Không đọc được thông tin video."}
-    frames = []
-    cache = {}
-    last_pct = -1
-    for t, img in iter_band_frames(ffmpeg, video, w, h, fps):
-        frames.append((t, read_frame_lines(ocr, img, cache)))
-        if on_progress and dur > 0:
-            pct = int(t * 100 / dur)
-            if pct != last_pct:
-                last_pct = pct
-                on_progress(t, dur)
-    width = WORK_WIDTH if w >= WORK_WIDTH else w
-    mode_y, per_frame = pick_subtitle_lines(frames, width)
-    if not per_frame:
-        return {"ok": False, "errorCode": "NO_SUBTITLES", "error": "Không tìm thấy phụ đề " + ("tiếng Anh" if SUB_LANG["value"] == "en" else "chữ Trung") + " trong hình video."}
-    segs = build_events(per_frame, fps, dur)
+    res = detect_blur_regions(ocr, ffmpeg, video, fps=fps, pad_x=0.025, pad_y=0.014, on_progress=on_progress)
+    if not res.get("ok"):
+        return res
+    segs = res.get("segments") or []
     if not segs:
-        return {"ok": False, "errorCode": "NO_SUBTITLES", "error": "Không tìm thấy phụ đề " + ("tiếng Anh" if SUB_LANG["value"] == "en" else "chữ Trung") + " trong hình video."}
-    return {"ok": True, "segments": segs, "totalDuration": round(dur, 2), "framesRead": len(frames), "subtitleY": mode_y}
+        return {
+            "ok": False,
+            "errorCode": "NO_SUBTITLES",
+            "error": "Không tìm thấy phụ đề " + ("tiếng Anh" if SUB_LANG["value"] == "en" else "chữ Trung") + " trong hình video.",
+        }
+    return {
+        "ok": True,
+        "segments": segs,
+        "regions": res.get("regions") or [],
+        "videoWidth": res.get("videoWidth"),
+        "videoHeight": res.get("videoHeight"),
+        "totalDuration": res.get("totalDuration"),
+        "framesRead": res.get("framesRead"),
+    }
 
 
 def analyze_frame(ocr, ffmpeg, video, t):
@@ -495,3 +493,591 @@ def analyze_frame(ocr, ffmpeg, video, t):
             "y0": round((y0 + by0 * k) / h, 4), "y1": round((y0 + by1 * k) / h, 4),
         })
     return {"ok": True, "t": round(t, 2), "duration": round(dur, 2), "width": w, "height": h, "params": dict(PARAMS), "lines": lines}
+
+
+# ==============================================================================
+# SMART BLUR AUTO-DETECT & OPTICAL FLOW TRACKING
+# ==============================================================================
+
+def read_frame_boxes(ocr, img, cache):
+    """Đọc các dòng chữ cùng bounding box (text, conf, yc, xc, lh, x0, y0, x1, y1) trong vùng crop."""
+    small = img[::8, ::8].mean(axis=2)
+    if cache.get("small_box") is not None and cache["small_box"].shape == small.shape and float(np.abs(small - cache["small_box"]).mean()) < 1.5:
+        return cache["boxes"]
+    boxes = []
+    for b in ocr.detect_lines(img):
+        text, conf = ocr.recognize_line(img, b)
+        if text:
+            x0, y0, x1, y1, _ = b
+            boxes.append((text, float(conf), (y0 + y1) / 2.0, (x0 + x1) / 2.0, float(y1 - y0), float(x0), float(y0), float(x1), float(y1)))
+    cache["small_box"], cache["boxes"] = small, boxes
+    return boxes
+
+
+def group_nearby_boxes(box_list, max_v_gap_mult=1.2, max_h_overlap_ratio=0.25):
+    """Gom các bounding box gần nhau thuộc cùng dòng hoặc cụm phụ đề 2 dòng liên tiếp."""
+    if not box_list:
+        return []
+    sorted_b = sorted(box_list, key=lambda b: (b[2], b[5]))  # sort by yc, x0
+    clusters = []
+    for b in sorted_b:
+        text, conf, yc, xc, lh, x0, y0, x1, y1 = b
+        merged = False
+        for c in clusters:
+            c_lh = max(8.0, c["lh"])
+            v_gap = max(0.0, max(y0 - c["y1"], c["y0"] - y1))
+            h_ov = min(x1, c["x1"]) - max(x0, c["x0"])
+            same_row_near = abs(yc - c["yc"]) <= c_lh * 0.65 and max(0.0, max(x0 - c["x1"], c["x0"] - x1)) <= c_lh * 2.2
+            stacked_sub = v_gap <= max(c_lh, lh) * max_v_gap_mult and h_ov >= -max(c_lh, lh) * 1.5 and abs(xc - c["xc"]) <= max(x1 - x0, c["x1"] - c["x0"]) * 0.6
+            if same_row_near or stacked_sub:
+                c["texts"].append(text)
+                c["confs"].append(conf)
+                c["x0"] = min(c["x0"], x0)
+                c["y0"] = min(c["y0"], y0)
+                c["x1"] = max(c["x1"], x1)
+                c["y1"] = max(c["y1"], y1)
+                c["yc"] = (c["y0"] + c["y1"]) / 2.0
+                c["xc"] = (c["x0"] + c["x1"]) / 2.0
+                c["lh"] = max(c["lh"], lh)
+                merged = True
+                break
+        if not merged:
+            clusters.append({
+                "texts": [text],
+                "confs": [conf],
+                "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                "yc": yc, "xc": xc, "lh": lh
+            })
+    return clusters
+
+
+def _clamp01(v):
+    return max(0.0, min(1.0, float(v)))
+
+
+def detect_blur_regions(ocr, ffmpeg, video, fps=None, pad_x=0.025, pad_y=0.014, on_progress=None):
+    """
+    Quét video thông minh để:
+    1. Nhận diện các đoạn phụ đề cũ kèm thời gian và tọa độ bounding box chuẩn hóa (0..1 theo khung hình gốc).
+    2. Gom nhóm các hộp chữ phụ đề gần nhau, cộng thêm padding để che kín chữ + viền + bóng.
+    3. Phân biệt rõ vùng phụ đề lặp lại theo thời gian vs. watermark/logo cố định vs. chữ ngẫu nhiên (không blur nhầm).
+    """
+    dur, w, h = video_info(ffmpeg, video)
+    if dur <= 0 or w <= 0 or h <= 0:
+        return {"ok": False, "error": "Không đọc được thông tin độ phân giải và thời lượng video."}
+    scan_fps = float(fps) if fps else min(4.0, max(2.0, float(PARAMS.get("fps", 4.0))))
+    frames_boxes = []
+    cache = {}
+    last_pct = -1
+    for t, img in iter_band_frames(ffmpeg, video, w, h, scan_fps):
+        frames_boxes.append((t, read_frame_boxes(ocr, img, cache)))
+        if on_progress and dur > 0:
+            pct = int(t * 100 / dur)
+            if pct != last_pct:
+                last_pct = pct
+                on_progress(t, dur)
+
+    out_w = WORK_WIDTH if w >= WORK_WIDTH else (w // 2 * 2)
+    scale_k = w / float(max(1, out_w))
+    band_y0_px = int(h * PARAMS["band_top"]) // 2 * 2
+    pad_x = max(0.0, min(0.15, float(pad_x)))
+    pad_y = max(0.0, min(0.10, float(pad_y)))
+
+    # Chuyển về định dạng của pick_subtitle_lines để giữ nguyên độ chính xác lọc phụ đề
+    simple_frames = [
+        (t, [(b[0], b[1], b[2], b[3], b[4]) for b in boxes])
+        for t, boxes in frames_boxes
+    ]
+    mode_y, _ = pick_subtitle_lines(simple_frames, out_w)
+
+    def to_norm_box(x0, y0, x1, y1, lh_px):
+        # Cộng thêm biên phụ thuộc chiều cao chữ + padding người dùng để che hết viền chữ và bóng đổ
+        extra_x = (lh_px * 0.45 * scale_k) / float(w) + pad_x
+        extra_y = (lh_px * 0.32 * scale_k) / float(h) + pad_y
+        nx0 = _clamp01((x0 * scale_k) / float(w) - extra_x)
+        ny0 = _clamp01((band_y0_px + y0 * scale_k) / float(h) - extra_y)
+        nx1 = _clamp01((x1 * scale_k) / float(w) + extra_x)
+        ny1 = _clamp01((band_y0_px + y1 * scale_k) / float(h) + extra_y)
+        return {
+            "x": round(nx0, 4),
+            "y": round(ny0, 4),
+            "w": round(max(0.02, nx1 - nx0), 4),
+            "h": round(max(0.02, ny1 - ny0), 4),
+        }
+
+    # Theo dõi cả các hộp chữ đứng yên ở cùng vị trí (watermark / logo góc) để gợi ý riêng (mặc định tắt)
+    static_tracker = {}
+    per_frame_sub = []
+    for t, boxes in frames_boxes:
+        keep_boxes = []
+        for b in boxes:
+            text, conf, yc, xc, lh, x0, y0, x1, y1 = b
+            near_mode = mode_y is not None and abs(yc - mode_y) <= max(28.0, lh * 2.2)
+            centered_alt_pos = conf >= PARAMS["min_conf"] and abs(xc - out_w / 2.0) <= out_w * PARAMS["center_tol"] * 0.85
+            is_sub = (
+                is_target_text(text)
+                and abs(xc - out_w / 2.0) <= out_w * PARAMS["center_tol"]
+                and ((near_mode and conf >= PARAMS["min_conf"] - 0.15) or centered_alt_pos)
+            )
+            if is_sub:
+                keep_boxes.append(b)
+            elif conf >= PARAMS["min_conf"]:
+                # Theo dõi chữ cố định ngoài dải phụ đề chính (watermark/logo)
+                key = (round(xc / max(1.0, out_w), 1), round(yc / max(1.0, out_w), 1), _core(text)[:6])
+                if key[2]:
+                    st = static_tracker.setdefault(key, {"text": text, "count": 0, "first": t, "last": t, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "lh": lh})
+                    st["count"] += 1
+                    st["last"] = t + 1.0 / scan_fps
+                    st["x0"] = min(st["x0"], x0)
+                    st["y0"] = min(st["y0"], y0)
+                    st["x1"] = max(st["x1"], x1)
+                    st["y1"] = max(st["y1"], y1)
+
+        keep_boxes.sort(key=lambda b: b[2])
+        joined_text = join_lines([b[0] for b in keep_boxes])
+        n_ch = target_char_count(joined_text)
+        if 0 < n_ch <= (2 if SUB_LANG["value"] == "en" else 1) and max([b[1] for b in keep_boxes] or [0.0]) < 0.85:
+            keep_boxes, joined_text = [], ""
+        if keep_boxes and joined_text:
+            clusters = group_nearby_boxes(keep_boxes)
+            bx0 = min(c["x0"] for c in clusters)
+            by0 = min(c["y0"] for c in clusters)
+            bx1 = max(c["x1"] for c in clusters)
+            by1 = max(c["y1"] for c in clusters)
+            blh = max(c["lh"] for c in clusters)
+            conf_mean = float(np.mean([b[1] for b in keep_boxes]))
+            per_frame_sub.append((t, joined_text, conf_mean, to_norm_box(bx0, by0, bx1, by1, blh)))
+        else:
+            per_frame_sub.append((t, "", 0.0, None))
+
+    # Xây dựng các sự kiện phụ đề kèm hộp bao (union bounding box) cho từng câu
+    step = 1.0 / scan_fps
+    events = []
+    cur = None
+    for t, text, conf, nbox in per_frame_sub:
+        if text and cur and _similar(cur["variants"][-1][0], text) >= 0.7:
+            cur["end"] = t + step
+            cur["variants"].append((text, conf))
+            if nbox:
+                cur["boxes"].append(nbox)
+            continue
+        if cur:
+            events.append(cur)
+            cur = None
+        if text and nbox:
+            cur = {"start": t, "end": t + step, "variants": [(text, conf)], "boxes": [nbox]}
+    if cur:
+        events.append(cur)
+
+    # Gộp các câu bị ngắt quãng ngắn (1-2 khung) hoặc hiện dần từng chữ giống build_events
+    merged = []
+    for e in events:
+        if merged and e["start"] - merged[-1]["end"] <= 0.6:
+            a = max((v[0] for v in merged[-1]["variants"]), key=lambda t_: len(_core(t_)))
+            b = e["variants"][0][0]
+            if _similar(a, b) >= 0.7:
+                merged[-1]["end"] = e["end"]
+                merged[-1]["variants"].extend(e["variants"])
+                merged[-1]["boxes"].extend(e["boxes"])
+                continue
+            ca, cb = _core(a), _core(b)
+            prev = merged[-1]
+            short, long_, short_dur = (ca, cb, prev["end"] - prev["start"]) if len(ca) <= len(cb) else (cb, ca, e["end"] - e["start"])
+            if short and short_dur <= 0.75 and _is_subseq(short, long_) and len(long_) <= 2 * len(short) + 2:
+                merged[-1]["end"] = e["end"]
+                merged[-1]["variants"].extend(e["variants"])
+                merged[-1]["boxes"].extend(e["boxes"])
+                merged[-1]["progressive"] = True
+                continue
+        merged.append(e)
+
+    def union_norm_boxes(b_list):
+        if not b_list:
+            return {"x": 0.1, "y": 0.78, "w": 0.8, "h": 0.12}
+        x0 = min(b["x"] for b in b_list)
+        y0 = min(b["y"] for b in b_list)
+        x1 = max(b["x"] + b["w"] for b in b_list)
+        y1 = max(b["y"] + b["h"] for b in b_list)
+        return {
+            "x": round(_clamp01(x0), 4),
+            "y": round(_clamp01(y0), 4),
+            "w": round(max(0.02, _clamp01(x1) - _clamp01(x0)), 4),
+            "h": round(max(0.02, _clamp01(y1) - _clamp01(y0)), 4),
+        }
+
+    raw_out = []
+    for e in merged:
+        score = {}
+        for txt, c in e["variants"]:
+            s = score.setdefault(txt, [0, 0.0])
+            s[0] += 1
+            s[1] = max(s[1], c)
+        if e.get("progressive"):
+            text = max(score.items(), key=lambda kv: (len(_core(kv[0])), kv[1][0], kv[1][1]))[0]
+        else:
+            text = max(score.items(), key=lambda kv: (kv[1][0], kv[1][1]))[0]
+        ubox = union_norm_boxes(e["boxes"])
+        raw_out.append({
+            "startSec": round(e["start"], 2),
+            "endSec": round(min(dur or e["end"], e["end"]), 2),
+            "sourceText": text,
+            "bbox": ubox,
+        })
+
+    # Phân loại dòng đứng yên quá lâu (logo/watermark trong dải phụ đề) vs. câu phụ đề thật
+    total_time = {}
+    for e in raw_out:
+        total_time[e["sourceText"]] = total_time.get(e["sourceText"], 0.0) + (e["endSec"] - e["startSec"])
+
+    segments = []
+    watermark_regions = []
+    for e in raw_out:
+        d = e["endSec"] - e["startSec"]
+        if d < PARAMS["min_duration"]:
+            continue
+        if dur > 0 and total_time.get(e["sourceText"], 0.0) > max(20.0, PARAMS["static_max_ratio"] * dur):
+            watermark_regions.append({
+                "id": f"blur_wm_{len(watermark_regions) + 1}",
+                "name": f"Watermark / Chữ cố định ({e['sourceText'][:12]})",
+                "type": "watermark",
+                "enabled": False,
+                "effect": "gaussian",
+                "intensity": 55,
+                "x": e["bbox"]["x"],
+                "y": e["bbox"]["y"],
+                "w": e["bbox"]["w"],
+                "h": e["bbox"]["h"],
+                "startSec": 0.0,
+                "endSec": round(dur, 2),
+                "trackMoving": False,
+            })
+            continue
+        segments.append(e)
+
+    for i, s in enumerate(segments):
+        s["index"] = i + 1
+        s["id"] = i + 1
+
+    # Bổ sung ứng viên watermark từ static_tracker (chỉ những chữ đứng yên >= 35% số khung hình)
+    min_static_frames = max(4, int(len(frames_boxes) * PARAMS["static_max_ratio"]))
+    for st in static_tracker.values():
+        if st["count"] >= min_static_frames:
+            nb = to_norm_box(st["x0"], st["y0"], st["x1"], st["y1"], st["lh"])
+            watermark_regions.append({
+                "id": f"blur_wm_{len(watermark_regions) + 1}",
+                "name": f"Logo / Chữ cố định ({st['text'][:12]})",
+                "type": "watermark",
+                "enabled": False,
+                "effect": "gaussian",
+                "intensity": 55,
+                "x": nb["x"],
+                "y": nb["y"],
+                "w": nb["w"],
+                "h": nb["h"],
+                "startSec": round(max(0.0, st["first"] - 0.1), 2),
+                "endSec": round(min(dur, st["last"] + 0.1), 2),
+                "trackMoving": False,
+            })
+
+    # Tạo vùng làm mờ đề xuất cho phụ đề:
+    # Gom các câu phụ đề có cùng dải độ cao (chênh lệch y <= 6% chiều cao khung hình) thành vùng blur ổn định
+    # Nếu video có phụ đề nhảy sang vị trí khác (vd. dòng trên đỉnh và dòng dưới đáy), tự tách thành các vùng độc lập!
+    regions = []
+    if segments:
+        y_clusters = []
+        for s in segments:
+            b = s["bbox"]
+            by_center = b["y"] + b["h"] / 2.0
+            placed = False
+            for yc in y_clusters:
+                if abs(by_center - yc["y_center"]) <= max(0.07, yc["avg_h"] * 1.1):
+                    yc["segs"].append(s)
+                    all_b = [x["bbox"] for x in yc["segs"]]
+                    yc["y_center"] = float(np.mean([x["y"] + x["h"] / 2.0 for x in all_b]))
+                    yc["avg_h"] = float(np.mean([x["h"] for x in all_b]))
+                    placed = True
+                    break
+            if not placed:
+                y_clusters.append({"y_center": by_center, "avg_h": b["h"], "segs": [s]})
+
+        for idx, yc in enumerate(y_clusters):
+            c_segs = yc["segs"]
+            ubox = union_norm_boxes([s["bbox"] for s in c_segs])
+            # Căn đối xứng nhẹ quanh trục giữa nếu phụ đề vốn căn giữa khung hình
+            center_x = ubox["x"] + ubox["w"] / 2.0
+            if abs(center_x - 0.5) <= 0.08:
+                half_w = min(0.49, max(0.5 - ubox["x"], (ubox["x"] + ubox["w"]) - 0.5))
+                ubox["x"] = round(0.5 - half_w, 4)
+                ubox["w"] = round(half_w * 2.0, 4)
+            start_s = round(max(0.0, min(s["startSec"] for s in c_segs) - 0.08), 2)
+            end_s = round(min(dur, max(s["endSec"] for s in c_segs) + 0.08), 2)
+            regions.append({
+                "id": f"blur_ocr_{idx + 1}",
+                "name": f"Vùng phụ đề OCR #{idx + 1}" if len(y_clusters) > 1 else "Vùng phụ đề cũ (OCR Auto)",
+                "type": "ocr",
+                "enabled": True,
+                "effect": "gaussian",
+                "intensity": 60,
+                "x": ubox["x"],
+                "y": ubox["y"],
+                "w": ubox["w"],
+                "h": ubox["h"],
+                "startSec": start_s,
+                "endSec": end_s,
+                "trackMoving": False,
+                "segmentCount": len(c_segs),
+            })
+
+    # Đính kèm tối đa 3 vùng watermark gợi ý (trạng thái tắt mặc định để không blur nhầm nếu người dùng không muốn)
+    regions.extend(watermark_regions[:3])
+
+    return {
+        "ok": True,
+        "videoWidth": w,
+        "videoHeight": h,
+        "totalDuration": round(dur, 2),
+        "framesRead": len(frames_boxes),
+        "regions": regions,
+        "segments": segments,
+    }
+
+
+def _track_lk_numpy(prev_gray, curr_gray, box_px, max_shift=20):
+    """
+    Thuật toán Pyramidal Lucas-Kanade / Multi-scale Gradient Optical Flow + NCC verification bằng NumPy thuần.
+    Trả về (dx, dy, confidence, ok).
+    """
+    h, w = prev_gray.shape[:2]
+    x0, y0, x1, y1 = [int(round(v)) for v in box_px]
+    x0 = max(2, min(w - 6, x0))
+    y0 = max(2, min(h - 6, y0))
+    x1 = max(x0 + 4, min(w - 2, x1))
+    y1 = max(y0 + 4, min(h - 2, y1))
+    tpl = prev_gray[y0:y1, x0:x1].astype(np.float32)
+    th, tw = tpl.shape[:2]
+    if th < 4 or tw < 4:
+        return 0.0, 0.0, 0.0, False
+
+    # Kiểm tra độ biến thiên gradient (nếu vùng hoàn toàn phẳng một màu thì không thể tracking)
+    tpl_std = float(np.std(tpl))
+    if tpl_std < 3.5:
+        return 0.0, 0.0, 0.0, False
+
+    # Bước 1: Ước lượng dịch chuyển bằng Lucas-Kanade Iterative Spatial Gradient trên 2 mức tỉ lệ
+    dx, dy = 0.0, 0.0
+    ix = (prev_gray[y0:y1, x0 + 1:x1 + 1].astype(np.float32) - prev_gray[y0:y1, x0 - 1:x1 - 1].astype(np.float32)) * 0.5
+    iy = (prev_gray[y0 + 1:y1 + 1, x0:x1].astype(np.float32) - prev_gray[y0 - 1:y1 - 1, x0:x1].astype(np.float32)) * 0.5
+    g_xx = float(np.sum(ix * ix))
+    g_xy = float(np.sum(ix * iy))
+    g_yy = float(np.sum(iy * iy))
+    det = g_xx * g_yy - g_xy * g_xy
+    if det > 1e-3:
+        for _ in range(5):
+            nx0 = int(round(x0 + dx))
+            ny0 = int(round(y0 + dy))
+            if nx0 < 1 or ny0 < 1 or nx0 + tw >= w - 1 or ny0 + th >= h - 1:
+                break
+            patch = curr_gray[ny0:ny0 + th, nx0:nx0 + tw].astype(np.float32)
+            it = patch - tpl
+            b_x = -float(np.sum(ix * it))
+            b_y = -float(np.sum(iy * it))
+            ddx = (g_yy * b_x - g_xy * b_y) / det
+            ddy = (g_xx * b_y - g_xy * b_x) / det
+            dx = max(-float(max_shift), min(float(max_shift), dx + ddx))
+            dy = max(-float(max_shift), min(float(max_shift), dy + ddy))
+            if abs(ddx) < 0.08 and abs(ddy) < 0.08:
+                break
+
+    # Bước 2: Tinh chỉnh quanh (dx, dy) và xác thực bằng Normalized Cross-Correlation (NCC)
+    best_ncc = -1.0
+    best_dx, best_dy = int(round(dx)), int(round(dy))
+    tpl_zero = tpl - float(np.mean(tpl))
+    tpl_norm = float(np.linalg.norm(tpl_zero))
+    if tpl_norm < 1e-4:
+        return 0.0, 0.0, 0.0, False
+
+    cx_base = int(round(dx))
+    cy_base = int(round(dy))
+    search_rad = 6
+    for sy in range(cy_base - search_rad, cy_base + search_rad + 1, 2):
+        for sx in range(cx_base - search_rad, cx_base + search_rad + 1, 2):
+            nx0, ny0 = x0 + sx, y0 + sy
+            if nx0 < 0 or ny0 < 0 or nx0 + tw > w or ny0 + th > h:
+                continue
+            cand = curr_gray[ny0:ny0 + th, nx0:nx0 + tw].astype(np.float32)
+            cand_zero = cand - float(np.mean(cand))
+            denom = tpl_norm * float(np.linalg.norm(cand_zero))
+            if denom > 1e-4:
+                ncc = float(np.sum(tpl_zero * cand_zero)) / denom
+                if ncc > best_ncc:
+                    best_ncc = ncc
+                    best_dx, best_dy = sx, sy
+
+    # Tinh chỉnh 1px quanh điểm tốt nhất
+    cx_fine, cy_fine = best_dx, best_dy
+    for sy in (cy_fine - 1, cy_fine, cy_fine + 1):
+        for sx in (cx_fine - 1, cx_fine, cx_fine + 1):
+            nx0, ny0 = x0 + sx, y0 + sy
+            if nx0 < 0 or ny0 < 0 or nx0 + tw > w or ny0 + th > h:
+                continue
+            cand = curr_gray[ny0:ny0 + th, nx0:nx0 + tw].astype(np.float32)
+            cand_zero = cand - float(np.mean(cand))
+            denom = tpl_norm * float(np.linalg.norm(cand_zero))
+            if denom > 1e-4:
+                ncc = float(np.sum(tpl_zero * cand_zero)) / denom
+                if ncc > best_ncc:
+                    best_ncc = ncc
+                    best_dx, best_dy = sx, sy
+
+    if best_ncc < 0.55 or abs(best_dx) > max_shift or abs(best_dy) > max_shift:
+        return 0.0, 0.0, max(0.0, best_ncc), False
+    return float(best_dx), float(best_dy), float(best_ncc), True
+
+
+def track_region_optical_flow(ffmpeg, video, region, fps=8.0, on_progress=None):
+    """
+    A10: Optical Flow tracking cho 1 vùng blur khi nội dung di chuyển.
+    - Ưu tiên dùng OpenCV (cv2.calcOpticalFlowPyrLK + Forward-Backward check) nếu có cv2.
+    - Dự phòng liền mạch bằng thuật toán Lucas-Kanade + NCC trên NumPy nếu môi trường không có cv2.
+    - Xử lý an toàn khi mất tracking (chuyển cảnh, bị che khuất, độ tin cậy thấp): giữ nguyên vị trí hợp lệ gần nhất.
+    """
+    dur, w, h = video_info(ffmpeg, video)
+    if dur <= 0 or w <= 0 or h <= 0:
+        return {"ok": False, "error": "Không đọc được thông tin video để tracking."}
+
+    rx = _clamp01(region.get("x", 0.1))
+    ry = _clamp01(region.get("y", 0.75))
+    rw = max(0.02, min(1.0 - rx, float(region.get("w", 0.8))))
+    rh = max(0.02, min(1.0 - ry, float(region.get("h", 0.12))))
+    start_sec = max(0.0, min(dur, float(region.get("startSec", 0.0))))
+    end_sec = max(start_sec + 0.1, min(dur, float(region.get("endSec", dur))))
+    track_fps = max(2.0, min(15.0, float(fps or 8.0)))
+
+    work_w = 480 if w >= 480 else (w // 2 * 2)
+    work_h = max(32, int(round(h * work_w / float(w))) // 2 * 2)
+    frame_bytes = work_w * work_h
+
+    try:
+        import cv2 as _cv2
+    except Exception:
+        _cv2 = None
+
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error",
+        "-ss", "%.3f" % start_sec,
+        "-to", "%.3f" % end_sec,
+        "-i", video,
+        "-vf", "fps=%.2f,scale=%d:%d" % (track_fps, work_w, work_h),
+        "-f", "rawvideo", "-pix_fmt", "gray", "-"
+    ]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    cur_x0 = rx * work_w
+    cur_y0 = ry * work_h
+    box_w = max(8.0, rw * work_w)
+    box_h = max(6.0, rh * work_h)
+
+    prev_gray = None
+    keyframes = []
+    lost_count = 0
+    total_Duration = max(0.1, end_sec - start_sec)
+    idx = 0
+    try:
+        while True:
+            buf = p.stdout.read(frame_bytes)
+            if not buf or len(buf) < frame_bytes:
+                break
+            gray = np.frombuffer(buf, np.uint8).reshape(work_h, work_w)
+            t = round(start_sec + idx / track_fps, 3)
+            conf = 1.0
+            tracked_ok = True
+
+            if prev_gray is not None:
+                # Phát hiện chuyển cảnh đột ngột (scene cut): toàn khung thay đổi quá mạnh → dừng dịch chuyển
+                scene_diff = float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))))
+                if scene_diff > 42.0:
+                    tracked_ok = False
+                    conf = 0.0
+                    lost_count += 1
+                elif _cv2 is not None:
+                    x0_i = max(0, min(work_w - 4, int(round(cur_x0))))
+                    y0_i = max(0, min(work_h - 4, int(round(cur_y0))))
+                    x1_i = max(x0_i + 4, min(work_w, int(round(cur_x0 + box_w))))
+                    y1_i = max(y0_i + 4, min(work_h, int(round(cur_y0 + box_h))))
+                    mask = np.zeros_like(prev_gray)
+                    mask[y0_i:y1_i, x0_i:x1_i] = 255
+                    pts0 = _cv2.goodFeaturesToTrack(prev_gray, maxCorners=32, qualityLevel=0.05, minDistance=3, mask=mask)
+                    if pts0 is not None and len(pts0) >= 3:
+                        pts1, st1, _ = _cv2.calcOpticalFlowPyrLK(prev_gray, gray, pts0, None, winSize=(15, 15), maxLevel=2)
+                        pts0_back, st2, _ = _cv2.calcOpticalFlowPyrLK(gray, prev_gray, pts1, None, winSize=(15, 15), maxLevel=2)
+                        fb_err = np.linalg.norm(pts0 - pts0_back, axis=2).reshape(-1)
+                        good = (st1.reshape(-1) == 1) & (st2.reshape(-1) == 1) & (fb_err < 2.0)
+                        if np.sum(good) >= 3:
+                            dxy = (pts1[good] - pts0[good]).reshape(-1, 2)
+                            dx = float(np.median(dxy[:, 0]))
+                            dy = float(np.median(dxy[:, 1]))
+                            if abs(dx) <= work_w * 0.08 and abs(dy) <= work_h * 0.08:
+                                cur_x0 = max(0.0, min(float(work_w) - box_w, cur_x0 + dx))
+                                cur_y0 = max(0.0, min(float(work_h) - box_h, cur_y0 + dy))
+                                conf = round(float(np.sum(good)) / float(len(pts0)), 2)
+                            else:
+                                tracked_ok = False
+                                lost_count += 1
+                        else:
+                            tracked_ok = False
+                            lost_count += 1
+                    else:
+                        # Dự phòng sang LK NumPy nếu vùng ít góc đặc trưng
+                        dx, dy, conf, ok = _track_lk_numpy(prev_gray, gray, (cur_x0, cur_y0, cur_x0 + box_w, cur_y0 + box_h))
+                        if ok:
+                            cur_x0 = max(0.0, min(float(work_w) - box_w, cur_x0 + dx))
+                            cur_y0 = max(0.0, min(float(work_h) - box_h, cur_y0 + dy))
+                        else:
+                            tracked_ok = False
+                            lost_count += 1
+                else:
+                    dx, dy, conf, ok = _track_lk_numpy(prev_gray, gray, (cur_x0, cur_y0, cur_x0 + box_w, cur_y0 + box_h))
+                    if ok:
+                        cur_x0 = max(0.0, min(float(work_w) - box_w, cur_x0 + dx))
+                        cur_y0 = max(0.0, min(float(work_h) - box_h, cur_y0 + dy))
+                    else:
+                        tracked_ok = False
+                        lost_count += 1
+
+            keyframes.append({
+                "t": t,
+                "x": round(_clamp01(cur_x0 / float(work_w)), 4),
+                "y": round(_clamp01(cur_y0 / float(work_h)), 4),
+                "w": round(rw, 4),
+                "h": round(rh, 4),
+                "conf": round(float(conf), 2),
+                "tracked": tracked_ok,
+            })
+            prev_gray = gray
+            idx += 1
+            if on_progress and total_Duration > 0:
+                on_progress(min(end_sec, t) - start_sec, total_Duration)
+    finally:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+    # Rút gọn các keyframe đứng yên liên tiếp để biểu thức nội suy FFmpeg ngắn gọn & hiệu năng cao
+    compact = []
+    for kf in keyframes:
+        if len(compact) >= 2:
+            p1, p2 = compact[-2], compact[-1]
+            if abs(kf["x"] - p2["x"]) < 0.0015 and abs(kf["y"] - p2["y"]) < 0.0015 and abs(p2["x"] - p1["x"]) < 0.0015 and abs(p2["y"] - p1["y"]) < 0.0015:
+                compact[-1] = kf
+                continue
+        compact.append(kf)
+
+    return {
+        "ok": True,
+        "engine": "opencv-lk" if _cv2 is not None else "numpy-lk-ncc",
+        "framesProcessed": idx,
+        "lostFrames": lost_count,
+        "fallbackSafe": lost_count > 0,
+        "keyframes": compact,
+    }
+

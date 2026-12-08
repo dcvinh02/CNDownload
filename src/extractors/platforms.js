@@ -63,7 +63,7 @@ const PLATFORMS = {
       utm_source: 'copy_link',
       app_id: '1319'
     },
-    embedTemplate: (videoId) => `https://h5.pipix.com/bds/webapi/item/detail/?item_id=${videoId}&source=share`,
+    embedTemplate: (videoId) => `https://h5.pipix.com/item/${videoId}`,
     mobileShareTemplate: (videoId) => `https://h5.pipix.com/item/${videoId}?source=share&utm_source=copy_link`,
     canonicalTemplate: (videoId) => `https://h5.pipix.com/item/${videoId}`,
     description: 'Tự động chuyển đổi link Pipixia sang endpoint WebAPI H5 để lấy video_download không watermark.'
@@ -142,9 +142,9 @@ const PLATFORMS = {
       utm_source: 'share',
       fpa: 'se'
     },
-    embedTemplate: (videoId) => `https://pcweb.api.mgtv.com/player/video?video_id=${videoId}`,
-    mobileShareTemplate: (videoId) => `https://m.mgtv.com/b/${videoId}.html`,
-    canonicalTemplate: (videoId) => `https://www.mgtv.com/b/${videoId}.html`,
+    embedTemplate: (videoId) => `https://www.mgtv.com/s/${videoId}.html`,
+    mobileShareTemplate: (videoId) => `https://m.mgtv.com/s/${videoId}.html`,
+    canonicalTemplate: (videoId) => `https://www.mgtv.com/s/${videoId}.html`,
     description: 'Tự động tách video_id từ link MangoTV và gọi API thông tin + luồng HLS.'
   },
   wetv: {
@@ -176,7 +176,7 @@ const PLATFORMS = {
     company: 'Bilibili Inc.',
     recommendedMethod: 'auto',
     supportedMethods: ['auto', 'obem', 'link', 'utm'],
-    domains: ['bilibili.com', 'bilibili.tv', 'b23.tv', 'player.bilibili.com', 'm.bilibili.com'],
+    domains: ['bilibili.com', 'bilibili.tv', 'b23.tv', 'bili2233.cn', 'player.bilibili.com', 'm.bilibili.com'],
     preserveQueryKeys: ['p'],
     injectUtmParams: {
       share_source: 'copy_web',
@@ -224,7 +224,7 @@ const PLATFORMS = {
     company: 'Xiaohongshu',
     recommendedMethod: 'auto',
     supportedMethods: ['auto', 'utm', 'link', 'obem'],
-    domains: ['xiaohongshu.com', 'xhslink.com'],
+    domains: ['xiaohongshu.com', 'rednote.com', 'xhslink.com'],
     preserveQueryKeys: ['xsec_token', 'xsec_source', 'utm_source', 'xhsshare', 'appuid', 'apptime'],
     injectUtmParams: {
       xsec_source: 'pc_share',
@@ -273,6 +273,12 @@ function extractUrlFromText(rawInput) {
     return urlMatch[0].replace(/[.,;!?)\]}'"`]+$/, '');
   }
 
+  // Cho phép nhập thẳng mã BV/AV Bilibili
+  const directBv = trimmed.match(/^(BV[0-9A-Za-z]{10})$/i);
+  if (directBv) return `https://www.bilibili.com/video/${directBv[1]}`;
+  const directAv = trimmed.match(/^(av\d+)$/i);
+  if (directAv) return `https://www.bilibili.com/video/${directAv[1].toLowerCase()}`;
+
   return trimmed;
 }
 
@@ -317,7 +323,9 @@ function extractVideoId(platformId, urlStr) {
       case 'kuaishou': {
         if (params.get('photoId')) return params.get('photoId');
         if (params.get('shareObjectId')) return params.get('shareObjectId');
-        const m = path.match(/\/(?:short-video|photo|fw\/photo)\/([a-zA-Z0-9_-]{8,32})/);
+        const m =
+          path.match(/\/(?:short-video|photo|fw\/photo)\/([a-zA-Z0-9_-]{8,32})/) ||
+          path.match(/\/u\/[^/]+\/([a-zA-Z0-9_-]{8,32})/);
         return m ? m[1] : null;
       }
       case 'pipixia': {
@@ -328,9 +336,9 @@ function extractVideoId(platformId, urlStr) {
       }
       case 'youku': {
         if (params.get('vid')) return params.get('vid');
-        const m1 = path.match(/id_([a-zA-Z0-9=_]+?)(?:\.html|$)/);
+        const m1 = path.match(/id_([a-zA-Z0-9=_-]+?)(?:\.html|$)/);
         if (m1) return m1[1];
-        const m2 = path.match(/\/embed\/([a-zA-Z0-9=_]+)/);
+        const m2 = path.match(/\/embed\/([a-zA-Z0-9=_-]+)/);
         return m2 ? m2[1] : null;
       }
       case 'tencent': {
@@ -338,17 +346,19 @@ function extractVideoId(platformId, urlStr) {
         const m1 = path.match(/\/page\/([a-zA-Z0-9]+)(?:\.html|$)/);
         if (m1) return m1[1];
         const m2 = path.match(/\/cover\/[^/]+\/([a-zA-Z0-9]+)(?:\.html|$)/);
-        if (m2) return m2[1];
-        const m3 = path.match(/\/cover\/([a-zA-Z0-9]+)(?:\.html|$)/);
-        return m3 ? m3[1] : null;
+        // Không trả về cid từ link /x/cover/{cid}.html làm vid (gây tạo link /x/page/{cid}.html 404)
+        return m2 ? m2[1] : null;
       }
       case 'iqiyi': {
-        const m = path.match(/\/(?:v_|play\/)([a-zA-Z0-9_-]+?)(?:\.html|$)/);
+        const m = path.match(/\/(?:[vwa]_|play\/)([a-zA-Z0-9_-]+?)(?:\.html|$)/);
         return m ? m[1] : null;
       }
       case 'mangotv': {
         if (params.get('video_id')) return params.get('video_id');
-        const m = path.match(/\/b\/\d+\/(\d+)(?:\.html|$)/) || path.match(/\/b\/(\d+)(?:\.html|$)/);
+        const m =
+          path.match(/\/b\/\d+\/(\d+)(?:\.html|$)/) ||
+          path.match(/\/[sh]\/(\d+)(?:\.html|$)/) ||
+          path.match(/\/b\/(\d+)(?:\.html|$)/);
         return m ? m[1] : null;
       }
       case 'wetv': {
@@ -361,7 +371,9 @@ function extractVideoId(platformId, urlStr) {
         if (params.get('aid')) return `av${params.get('aid')}`;
         const m1 = path.match(/\/(BV[a-zA-Z0-9]{10}|av\d+)/i);
         if (m1) return m1[1];
-        const m2 = path.match(/\/(?:video|play\/[^/]+)\/(\d{6,22})/i) || path.match(/\/play\/(\d{6,22})/i);
+        const mPgc = path.match(/\/bangumi\/(?:play|media)\/((?:ep|ss|md)\d+)/i);
+        if (mPgc) return mPgc[1].toLowerCase();
+        const m2 = path.match(/\/(?:video|play\/[^/]+)\/(\d{5,22})/i) || path.match(/\/play\/(\d{5,22})/i);
         return m2 ? m2[1] : null;
       }
       case 'xigua': {
@@ -369,14 +381,16 @@ function extractVideoId(platformId, urlStr) {
         return m ? m[1] : (params.get('id') || null);
       }
       case 'xiaohongshu': {
-        const m = path.match(/\/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
+        const m =
+          path.match(/\/(?:explore|discovery\/item)\/([a-f0-9]{24})/i) ||
+          path.match(/\/user\/profile\/[^/]+\/([a-f0-9]{24})/i);
         return m ? m[1] : null;
       }
       case 'jianying': {
         if (params.get('template_id')) return params.get('template_id');
         if (params.get('id')) return params.get('id');
         if (params.get('video_id')) return params.get('video_id');
-        const m = path.match(/\/(?:template|share|detail)\/(\d{15,22})/);
+        const m = path.match(/\/(?:template-detail|template|share|detail)\/(\d{15,22})/);
         return m ? m[1] : null;
       }
       default:
@@ -406,21 +420,55 @@ function transformUrlByMethod(urlStr, platformCfg, method = 'auto') {
   }
 
   const videoId = extractVideoId(platformCfg.id, urlStr);
-  // iq.com (iQIYI quốc tế) dùng mã/đường dẫn khác hẳn iqiyi.com — không được ghép mã iq.com vào mẫu link iqiyi.com
-  let isIqIntl = false;
+  // Bảo toàn cấu trúc đường dẫn gốc cho các nền tảng/miền có tham số phân cấp (tránh xóa clipId/cid/token hoặc đổi sai miền)
+  let preserveOriginalPath = false;
+  let biliPageNum = 1;
   try {
-    isIqIntl = platformCfg.id === 'iqiyi' && /(^|\.)iq\.com$/i.test(new URL(urlStr).hostname);
+    const parsedCheck = new URL(urlStr);
+    const h = parsedCheck.hostname.toLowerCase();
+    const pn = parsedCheck.pathname;
+    if (platformCfg.id === 'iqiyi' && (/(^|\.)iq\.com$/i.test(h) || /\/[wa]_/i.test(pn))) {
+      preserveOriginalPath = true;
+    } else if (platformCfg.id === 'mangotv' && /\/b\/\d+\/\d+/i.test(pn)) {
+      preserveOriginalPath = true;
+    } else if (platformCfg.id === 'wetv') {
+      preserveOriginalPath = true;
+    } else if (platformCfg.id === 'jianying') {
+      // www.jianying.com/share/template/{id} trả 404; giữ nguyên link capcut.com / jianying.com / ulikecam.com gốc
+      preserveOriginalPath = true;
+    } else if (platformCfg.id === 'xiaohongshu' && /(^|\.)rednote\.com$/i.test(h)) {
+      preserveOriginalPath = true;
+    } else if (platformCfg.id === 'bilibili') {
+      preserveOriginalPath =
+        h === 'bilibili.tv' ||
+        h.endsWith('.bilibili.tv') ||
+        h === 'space.bilibili.com' ||
+        /\/bangumi\/|\/list\/ml/i.test(pn);
+      const pVal = parseInt(parsedCheck.searchParams.get('p') || parsedCheck.searchParams.get('page') || '1', 10);
+      if (Number.isFinite(pVal) && pVal > 1) biliPageNum = pVal;
+    }
   } catch (_) {}
-  const useTemplates = !isIqIntl;
+  const useTemplates = !preserveOriginalPath;
   let cleanUrlStr = urlStr;
   let utmUrlStr = urlStr;
 
   try {
     const parsed = new URL(urlStr);
 
-    // 1. Tạo Clean Canonical Link
+    // 1. Tạo Clean Canonical Link — LUÔN giữ lại preserveQueryKeys quan trọng (vd. xsec_token, p, shareToken, fid...)
     if (useTemplates && videoId && platformCfg.canonicalTemplate) {
-      cleanUrlStr = platformCfg.canonicalTemplate(videoId);
+      const cUrl = new URL(platformCfg.canonicalTemplate(videoId));
+      for (const key of platformCfg.preserveQueryKeys || []) {
+        if (parsed.searchParams.has(key) && !key.startsWith('utm_') && !cUrl.searchParams.has(key)) {
+          if (platformCfg.id === 'bilibili' && key === 'p' && biliPageNum <= 1) continue;
+          if (platformCfg.id === 'douyin' && (key === 'modal_id' || key === 'vid')) continue;
+          cUrl.searchParams.set(key, parsed.searchParams.get(key));
+        }
+      }
+      if (platformCfg.id === 'bilibili' && biliPageNum > 1) {
+        cUrl.searchParams.set('p', String(biliPageNum));
+      }
+      cleanUrlStr = cUrl.toString();
     } else {
       const cUrl = new URL(parsed.origin + parsed.pathname);
       for (const key of platformCfg.preserveQueryKeys || []) {
@@ -441,8 +489,24 @@ function transformUrlByMethod(urlStr, platformCfg, method = 'auto') {
     utmUrlStr = uUrl.toString();
   } catch {}
 
-  const embedUrl = useTemplates && videoId && platformCfg.embedTemplate ? platformCfg.embedTemplate(videoId) : null;
-  const mobileUrl = useTemplates && videoId && platformCfg.mobileShareTemplate ? platformCfg.mobileShareTemplate(videoId) : utmUrlStr;
+  let embedUrl = useTemplates && videoId && platformCfg.embedTemplate ? platformCfg.embedTemplate(videoId) : null;
+  let mobileUrl = useTemplates && videoId && platformCfg.mobileShareTemplate ? platformCfg.mobileShareTemplate(videoId) : utmUrlStr;
+  if (platformCfg.id === 'xiaohongshu' && useTemplates) {
+    // Gắn lại xsec_token / xsec_source cho cả embedUrl và mobileUrl để không bị 404/sec_
+    try {
+      const sp = new URL(urlStr).searchParams;
+      for (const targetKey of ['xsec_token', 'xsec_source']) {
+        const val = sp.get(targetKey);
+        if (!val) continue;
+        if (embedUrl) { const eu = new URL(embedUrl); eu.searchParams.set(targetKey, val); embedUrl = eu.toString(); }
+        if (mobileUrl) { const mu = new URL(mobileUrl); mu.searchParams.set(targetKey, val); mobileUrl = mu.toString(); }
+      }
+    } catch (_) {}
+  }
+  if (platformCfg.id === 'bilibili' && useTemplates && biliPageNum > 1) {
+    if (embedUrl && embedUrl.includes('player.bilibili.com')) embedUrl += `&p=${biliPageNum}`;
+    if (mobileUrl && mobileUrl.includes('m.bilibili.com/video/')) mobileUrl += `?p=${biliPageNum}`;
+  }
 
   if (method === 'link') {
     return {

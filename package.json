@@ -6,8 +6,10 @@
   "scripts": {
     "start": "node src/launcher.js",
     "server": "node src/server.js",
-    "test": "node tests/verify_all.js && node tests/verify_upgrade.js",
+    "test": "node tests/verify_all.js && node tests/verify_upgrade.js && node tests/verify_subtitle_blur.js && node tests/verify_bilibili_v13.js",
     "test:upgrade": "node tests/verify_upgrade.js",
+    "test:subtitle-blur": "node tests/verify_subtitle_blur.js",
+    "test:bili": "node tests/verify_bilibili_v13.js",
     "setup": "node scripts/setup.js",
     "setup:full": "node scripts/setup.js --full",
     "setup:check": "node scripts/setup.js --check",

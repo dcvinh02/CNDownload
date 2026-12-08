@@ -27,7 +27,56 @@ const VENVS = {
 };
 
 function venvPython(venvDir) {
+  repairRelocatedVenv(venvDir);
   return path.join(venvDir, IS_WIN ? 'Scripts' : 'bin', IS_WIN ? 'python.exe' : 'python3');
+}
+
+/**
+ * Tự động sửa liên kết (symlink) và pyvenv.cfg khi thư mục dự án được di chuyển sang vị trí mới trên macOS/Linux.
+ */
+function repairRelocatedVenv(venvDir) {
+  if (IS_WIN || !venvDir) return;
+  try {
+    const pyToolsDir = path.join(TOOLS_DIR, 'python');
+    if (fs.existsSync(pyToolsDir)) {
+      const entries = fs.readdirSync(pyToolsDir);
+      const concrete = entries.find((e) => /^cpython-3\.12\.\d+-/.test(e) && fs.statSync(path.join(pyToolsDir, e)).isDirectory());
+      const linkName = entries.find((e) => /^cpython-3\.12-[^.]/.test(e));
+      if (concrete && linkName) {
+        const linkFull = path.join(pyToolsDir, linkName);
+        if (!fs.existsSync(linkFull)) {
+          try { fs.unlinkSync(linkFull); } catch (_) {}
+          fs.symlinkSync(concrete, linkFull);
+        }
+      }
+    }
+    const pyLink = path.join(venvDir, 'bin', 'python');
+    let linkExists = false;
+    try {
+      linkExists = fs.existsSync(pyLink);
+    } catch (_) {}
+    if (!linkExists) {
+      let rawTarget = '';
+      try {
+        rawTarget = fs.readlinkSync(pyLink);
+      } catch (_) {}
+      const idx = rawTarget.indexOf('bin/tools/python/');
+      if (idx >= 0) {
+        const relFromRoot = rawTarget.slice(idx);
+        const newTargetAbs = path.join(PROJECT_ROOT, relFromRoot);
+        if (fs.existsSync(newTargetAbs)) {
+          try { fs.unlinkSync(pyLink); } catch (_) {}
+          fs.symlinkSync(path.relative(path.join(venvDir, 'bin'), newTargetAbs), pyLink);
+          const cfgPath = path.join(venvDir, 'pyvenv.cfg');
+          if (fs.existsSync(cfgPath)) {
+            const cfg = fs.readFileSync(cfgPath, 'utf8');
+            const updated = cfg.replace(/^home\s*=\s*.*$/m, `home = ${path.dirname(newTargetAbs)}`);
+            if (updated !== cfg) fs.writeFileSync(cfgPath, updated, 'utf8');
+          }
+        }
+      }
+    }
+  } catch (_) {}
 }
 
 function uvEnv(extra = {}) {
@@ -306,6 +355,7 @@ module.exports = {
   VENVS,
   PYTHON_VERSION,
   venvPython,
+  repairRelocatedVenv,
   uvEnv,
   run,
   findLocalUv,

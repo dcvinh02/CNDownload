@@ -12,8 +12,17 @@ const {
   cancelDownloadJob,
   removeDownloadItem,
   getDownloadsList,
-  getFfmpegPath
+  getFfmpegPath,
+  verifyBilibiliCookieSession,
+  clearBilibiliWbiCache
 } = require('./extractors');
+const APP_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version || '1.3.0';
+  } catch (_) {
+    return '1.3.0';
+  }
+})();
 const { DESKTOP_UA } = require('./extractors/custom_parsers');
 const {
   DEFAULT_ROOT_DIR,
@@ -96,6 +105,30 @@ const {
   getAiLogs,
   redactSecrets
 } = require('./ai/ai_provider_manager');
+const {
+  SUPPORTED_SUBTITLE_FONTS,
+  DEFAULT_SUBTITLE_STYLE,
+  PREVIEW_CACHE_DIR,
+  probeVideoDetails,
+  sanitizeBlurRegions,
+  sanitizeSubtitleStyle,
+  wrapSubtitleText,
+  generateAssContent,
+  detectBlurRegionsWithOcr,
+  trackBlurRegionOpticalFlow,
+  renderPreviewClip,
+  exportSubtitleFile,
+  registerUploadedEditorVideo,
+  getEligibleSubtitleEditorVideos,
+  loadVideoProjectContext,
+  saveVideoProjectContext,
+  startExportVideoJob,
+  getExportVideoJob,
+  getAllExportVideoJobs,
+  cancelExportVideoJob
+} = require('./subtitle_blur_engine');
+
+const editorAllowedVideos = new Set();
 
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -129,7 +162,7 @@ function localOriginGuard(req, res, next) {
   next();
 }
 
-const MEDIA_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.avi', '.flv', '.mp3', '.wav', '.m4a', '.aac', '.gif']);
+const MEDIA_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.avi', '.flv', '.mp3', '.wav', '.m4a', '.flac', '.aac', '.gif']);
 
 /** Chỉ phục vụ file media nằm trong thư mục lưu của ứng dụng hoặc thư mục nghe thử tạm. */
 const THUMB_DIR = path.join(process.env.CN_AI_CONFIG_DIR || path.join(__dirname, '..', 'config'), 'thumbs');
@@ -201,10 +234,16 @@ function isServableMediaPath(filePath) {
     for (const d of Object.values((ov && ov.platforms) || {})) if (d && (d.effectiveDir || d.customDir)) roots.push(d.effectiveDir || d.customDir);
   } catch (_) {}
   roots.push(path.join(os.tmpdir(), 'cn_video_scraper_voice_previews'));
-  // File đầu ra do chính tác vụ lồng tiếng tạo (kể cả khi người dùng chọn thư mục đầu ra bên ngoài) — khớp đúng từng file
+  roots.push(PREVIEW_CACHE_DIR);
+  if (editorAllowedVideos.has(real)) return true;
+  // File đầu ra do chính tác vụ lồng tiếng hoặc xuất phụ đề/blur tạo (kể cả khi người dùng chọn thư mục đầu ra bên ngoài) — khớp đúng từng file
   try {
     for (const j of getAllDubbingJobs()) {
       const out = j && j.status === 'completed' && (j.outputPath || j.outputVideoPath);
+      if (out && fs.existsSync(out) && fs.realpathSync(out) === real) return true;
+    }
+    for (const j of getAllExportVideoJobs()) {
+      const out = j && j.status === 'completed' && j.outputPath;
       if (out && fs.existsSync(out) && fs.realpathSync(out) === real) return true;
     }
   } catch (_) {}
@@ -228,6 +267,7 @@ const MEDIA_MIME = {
   '.flv': 'video/x-flv',
   '.mp3': 'audio/mpeg',
   '.m4a': 'audio/mp4',
+  '.flac': 'audio/flac',
   '.aac': 'audio/aac',
   '.wav': 'audio/wav',
   '.gif': 'image/gif'
@@ -278,7 +318,7 @@ function createServer() {
 
   // Endpoint kiểm tra sức khỏe tức thì (0ms) cho macOS App / Launcher
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, status: 'ok', health: true, uptime: process.uptime(), pid: process.pid });
+    res.json({ ok: true, status: 'ok', health: true, version: APP_VERSION, uptime: process.uptime(), pid: process.pid });
   });
 
   // Trạng thái thực tế của công cụ & binary (hỗ trợ snapshot tức thì để UI mở ngay, không bị block)
@@ -295,6 +335,7 @@ function createServer() {
       const storage = getStorageOverview();
       res.json({
         ok: true,
+        version: APP_VERSION,
         checking: Boolean(caps.checking),
         probeState: caps.probeState || 'ready',
         os: caps.os,
@@ -378,6 +419,183 @@ function createServer() {
     } catch (err) {
       res.status(400).json({ success: false, error: err.message });
     }
+  });
+
+  // --- SUBTITLE EDITOR + SMART BLUR ---
+  app.get('/api/editor/config', (req, res) => {
+    const o = require('./ocr_settings');
+    const eligibleVideos = getEligibleSubtitleEditorVideos();
+    for (const ev of eligibleVideos) {
+      try {
+        const real = fs.realpathSync(ev.videoPath);
+        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) editorAllowedVideos.add(real);
+      } catch (_) {}
+    }
+    res.json({
+      success: true,
+      fonts: SUPPORTED_SUBTITLE_FONTS,
+      defaultStyle: DEFAULT_SUBTITLE_STYLE,
+      ocrSettings: o.loadOcrSettings(),
+      ocrDefaults: o.OCR_DEFAULTS,
+      ocrLimits: o.OCR_LIMITS,
+      eligibleVideos,
+      jobs: getAllExportVideoJobs()
+    });
+  });
+
+  app.post('/api/editor/load-context', async (req, res) => {
+    try {
+      const { videoPath, registerAsUploaded } = req.body || {};
+      const ctx = await loadVideoProjectContext({
+        videoPath: String(videoPath || ''),
+        registerAsUploaded: Boolean(registerAsUploaded)
+      });
+      if (!ctx.ok) {
+        return res.status(400).json(ctx);
+      }
+      try {
+        const real = fs.realpathSync(ctx.videoPath);
+        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
+          editorAllowedVideos.add(real);
+        }
+      } catch (_) {}
+      res.json({
+        ...ctx,
+        eligibleVideos: getEligibleSubtitleEditorVideos()
+      });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/save-context', (req, res) => {
+    try {
+      const saved = saveVideoProjectContext(req.body || {});
+      res.json({ success: Boolean(saved), context: saved });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/register-upload', (req, res) => {
+    try {
+      const { videoPath } = req.body || {};
+      const entry = registerUploadedEditorVideo(String(videoPath || ''));
+      if (!entry) {
+        return res.status(400).json({ success: false, error: 'Không tìm thấy file video tải lên.' });
+      }
+      try {
+        const real = fs.realpathSync(entry.videoPath);
+        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
+          editorAllowedVideos.add(real);
+        }
+      } catch (_) {}
+      res.json({
+        success: true,
+        entry,
+        eligibleVideos: getEligibleSubtitleEditorVideos()
+      });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/probe', async (req, res) => {
+    try {
+      const { videoPath } = req.body || {};
+      const info = await probeVideoDetails(String(videoPath || ''));
+      if (!info.ok) {
+        return res.status(400).json({ success: false, error: info.error || 'Không đọc được thông tin video.' });
+      }
+      try {
+        const real = fs.realpathSync(videoPath);
+        if (MEDIA_EXTS.has(path.extname(real).toLowerCase())) {
+          editorAllowedVideos.add(real);
+        }
+      } catch (_) {}
+      res.json({ success: true, video: info });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/ocr-detect', async (req, res) => {
+    try {
+      const { videoPath, subLang, padX, padY, fps, forceRefresh } = req.body || {};
+      const out = await detectBlurRegionsWithOcr({
+        videoPath: String(videoPath || ''),
+        subLang: subLang === 'en' ? 'en' : 'zh',
+        padX: padX !== undefined ? Number(padX) : 0.025,
+        padY: padY !== undefined ? Number(padY) : 0.014,
+        fps: fps ? Number(fps) : null,
+        forceRefresh: Boolean(forceRefresh)
+      });
+      res.json({ success: true, ...out });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/track-region', async (req, res) => {
+    try {
+      const { videoPath, region, fps } = req.body || {};
+      const out = await trackBlurRegionOpticalFlow({
+        videoPath: String(videoPath || ''),
+        region: region || {},
+        fps: Number(fps) || 8.0
+      });
+      res.json({ success: true, ...out });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/preview-clip', async (req, res) => {
+    try {
+      const { videoPath, atSec, durationSec, blurRegions, segments, subtitleStyle } = req.body || {};
+      const out = await renderPreviewClip({
+        videoPath: String(videoPath || ''),
+        atSec: Number(atSec) || 0,
+        durationSec: Number(durationSec) || 3.5,
+        blurRegions: Array.isArray(blurRegions) ? blurRegions : [],
+        segments: Array.isArray(segments) ? segments : [],
+        subtitleStyle: subtitleStyle || {}
+      });
+      res.json({ success: true, ...out });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/export-srt', (req, res) => {
+    try {
+      const out = exportSubtitleFile(req.body || {});
+      res.json({ success: true, ...out });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/editor/export-video', (req, res) => {
+    try {
+      const job = startExportVideoJob(req.body || {});
+      res.json({ success: true, job });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
+  app.get('/api/editor/export-status', (req, res) => {
+    const job = getExportVideoJob(String(req.query.jobId || ''));
+    if (!job) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy tác vụ xuất video.' });
+    }
+    res.json({ success: true, job });
+  });
+
+  app.post('/api/editor/export-cancel', (req, res) => {
+    const { jobId } = req.body || {};
+    res.json(cancelExportVideoJob(String(jobId || '')));
   });
 
   // Gỡ cài đặt công cụ / model để giải phóng dung lượng (người dùng xác nhận trong app)
@@ -708,8 +926,8 @@ function createServer() {
   // --- TẢI NHIỀU LINK VIDEO RIÊNG LẺ ---
   app.post('/api/link-batch/start', (req, res) => {
     try {
-      const { text, links, outputFormat, concurrency } = req.body || {};
-      res.json({ success: true, batch: startLinkBatch({ text, links, outputFormat, concurrency }) });
+      const { text, links, outputFormat, concurrency, cookie } = req.body || {};
+      res.json({ success: true, batch: startLinkBatch({ text, links, outputFormat, concurrency, cookie }) });
     } catch (err) {
       res.status(400).json({ success: false, error: err.message });
     }
@@ -724,6 +942,19 @@ function createServer() {
   });
 
   // --- PHÂN TÍCH & TẢI VIDEO ĐƠN ---
+  app.post('/api/bilibili/verify-cookie', async (req, res) => {
+    try {
+      const { cookie = '' } = req.body || {};
+      clearBilibiliWbiCache();
+      const result = await verifyBilibiliCookieSession(String(cookie || ''));
+      // Tuyệt đối không trả lại chuỗi header/pairs cookie thô ra API
+      const { headerString: _h, pairs: _p, ...safeResult } = result;
+      res.json({ success: true, ...safeResult });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
   app.post('/api/analyze', async (req, res) => {
     try {
       const data = await analyzeVideo(req.body || {});
@@ -795,6 +1026,9 @@ function createServer() {
     }
     try {
       const reqHeaders = { 'User-Agent': DESKTOP_UA, Referer: referer };
+      if (/bilivideo\.(com|cn)|hdslb\.com/i.test(mediaUrl)) {
+        reqHeaders.Origin = /bilibili\.tv/i.test(referer) ? 'https://www.bilibili.tv' : 'https://www.bilibili.com';
+      }
       if (req.headers.range) reqHeaders.Range = req.headers.range;
 
       const upstream = await fetch(mediaUrl, {
