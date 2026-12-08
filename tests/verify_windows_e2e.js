@@ -432,7 +432,7 @@ async function pollUntil(fn, { timeoutMs = 180000, intervalMs = 1500, label = 't
           sourceLang: 'zh',
           targetLang: 'vi',
           cloudConsent: false,
-          translationProvider: 'local_nmt',
+          translationProvider: 'local',
           translationStyle: 'natural'
         })
       });
@@ -484,7 +484,7 @@ async function pollUntil(fn, { timeoutMs = 180000, intervalMs = 1500, label = 't
           const st = await api(baseUrl, `/api/dubbing/status?jobId=${encodeURIComponent(jobId)}`);
           const job = st.json && st.json.job;
           if (!job) return { done: false, state: 'missing' };
-          if (job.status === 'failed' || job.status === 'cancelled') {
+          if (job.status === 'failed' || job.status === 'error' || job.status === 'cancelled') {
             throw new Error(`Lồng tiếng thất bại (${job.status}): ${job.error || 'không rõ'}`);
           }
           if (job.status === 'completed') return { done: true, value: job };
@@ -603,7 +603,7 @@ async function pollUntil(fn, { timeoutMs = 180000, intervalMs = 1500, label = 't
           const st = await api(baseUrl, `/api/editor/export-status?jobId=${encodeURIComponent(jobId)}`);
           const job = st.json && st.json.job;
           if (!job) return { done: false, state: 'missing' };
-          if (job.status === 'failed' || job.status === 'cancelled') {
+          if (job.status === 'failed' || job.status === 'error' || job.status === 'cancelled') {
             throw new Error(`Xuất video phụ đề thất bại: ${job.error || 'không rõ'}`);
           }
           if (job.status === 'completed') return { done: true, value: job };
